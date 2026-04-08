@@ -31,96 +31,81 @@ async def get_proposals(params: ProposalsParams) -> list[dict]:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    # Navigate to proposals page
-    status_path = {
-        "active": "active",
-        "submitted": "submitted",
-        "archived": "archived",
-        "all": ""
-    }.get(params.status.lower(), "active")
-
-    url = f"https://www.upwork.com/nx/proposals/{'?status=' + status_path if status_path else ''}"
+    url = "https://www.upwork.com/nx/proposals/"
     await page.goto(url, wait_until="networkidle")
 
-    proposals = []
+    # Click the right tab if not "active"
+    if params.status.lower() == "archived":
+        tab = await page.query_selector('button[role="tab"]:has-text("Archived")')
+        if tab:
+            await tab.click()
+            await page.wait_for_load_state("networkidle")
 
-    # Wait for proposals to load
-    try:
-        await page.wait_for_selector('[data-test="proposal-tile"], .proposal-row', timeout=10000)
-    except Exception:
-        # No proposals or different structure
-        pass
+    proposals = await page.evaluate('''(limit) => {
+        const results = [];
 
-    # Extract proposal cards
-    proposal_els = await page.query_selector_all('[data-test="proposal-tile"], .proposal-row, article')
+        // Find all proposal links
+        const links = document.querySelectorAll('a[href*="/nx/proposals/"]');
 
-    for el in proposal_els[:params.limit]:
-        try:
-            proposal = await _extract_proposal(el)
-            if proposal:
-                proposals.append(proposal)
-        except Exception:
-            continue
+        for (const link of links) {
+            if (results.length >= limit) break;
 
-    return proposals
+            const proposal = {};
+            const href = link.getAttribute('href');
+            proposal.proposal_url = href.startsWith('http') ? href : 'https://www.upwork.com' + href;
 
+            // Extract proposal ID — skip nav links without numeric ID
+            const idMatch = href.match(/proposals\\/([0-9]+)/);
+            if (!idMatch) continue;
+            proposal.proposal_id = idMatch[1];
 
-async def _extract_proposal(el) -> dict | None:
-    """Extract proposal data from element."""
-    proposal = {}
+            // Job title from link text (remove "Boosted" suffix)
+            let title = link.textContent.trim();
+            if (title.endsWith('Boosted')) {
+                title = title.replace(/\\s*Boosted$/, '');
+                proposal.boosted = true;
+            }
+            proposal.job_title = title;
 
-    # Job title
-    title_el = await el.query_selector('[data-test="job-title"], .job-title, a h3, h4')
-    if title_el:
-        proposal["job_title"] = (await title_el.text_content() or "").strip()
-        href = await title_el.get_attribute("href")
-        if href:
-            proposal["job_url"] = href if href.startswith("http") else f"https://www.upwork.com{href}"
+            // Look at surrounding elements for date, status, etc.
+            // The link is inside a table/region. Look at siblings and parent children
+            const parent = link.closest('table') || link.closest('[role="region"]') || link.parentElement;
+            if (parent) {
+                const allEls = parent.querySelectorAll('span, div, p');
+                for (const el of allEls) {
+                    const t = el.textContent.trim();
 
-    if not proposal.get("job_title"):
-        return None
+                    // Date like "Apr 8, 2026"
+                    if (t.match(/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\\s+\\d+,\\s+\\d{4}$/) && !proposal.submitted) {
+                        proposal.submitted = t;
+                    }
 
-    # Status
-    status_el = await el.query_selector('[data-test="proposal-status"], .status-badge, .proposal-status')
-    if status_el:
-        proposal["status"] = (await status_el.text_content() or "").strip()
+                    // Relative time like "10 hours ago", "5 days ago", "last week"
+                    if ((t.includes('ago') || t.includes('last')) && t.length < 30 && !proposal.time_ago) {
+                        proposal.time_ago = t;
+                    }
 
-    # Bid/rate
-    bid_el = await el.query_selector('[data-test="bid-amount"], .bid, .rate')
-    if bid_el:
-        proposal["bid"] = (await bid_el.text_content() or "").strip()
+                    // Status indicators
+                    if (t === 'Viewed by client') proposal.client_viewed = true;
+                    if (t === 'Boosted' || t === 'Boost outbid') proposal.boost_status = t;
+                }
+            }
 
-    # Submitted date
-    date_el = await el.query_selector('[data-test="submitted-date"], .date, time')
-    if date_el:
-        proposal["submitted"] = (await date_el.text_content() or "").strip()
+            if (proposal.job_title && !proposal.job_title.includes('Search for jobs') && !proposal.job_title.includes('Manage your profile')) {
+                results.push(proposal);
+            }
+        }
+        return results;
+    }''', params.limit)
 
-    # Client viewed
-    viewed_el = await el.query_selector('[data-test="client-viewed"], .viewed')
-    proposal["client_viewed"] = viewed_el is not None
-
-    # Interview status
-    interview_el = await el.query_selector('[data-test="interview-status"], .interview')
-    if interview_el:
-        proposal["interview_status"] = (await interview_el.text_content() or "").strip()
-
-    # Connects used
-    connects_el = await el.query_selector('[data-test="connects-used"], .connects')
-    if connects_el:
-        text = (await connects_el.text_content() or "").strip()
-        import re
-        numbers = re.findall(r'\d+', text)
-        if numbers:
-            proposal["connects_used"] = int(numbers[0])
-
-    return proposal
+    return proposals or []
 
 
 async def get_proposal_details(proposal_url: str) -> dict:
     """Get detailed information about a specific proposal.
 
     Args:
-        proposal_url: URL to the proposal
+        proposal_url: URL to the proposal (can be full URL or just proposal ID)
 
     Returns details including cover letter, bid, and any messages.
     """
@@ -128,17 +113,23 @@ async def get_proposal_details(proposal_url: str) -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
+    # Normalize URL: accept both full URL and bare proposal ID
+    if proposal_url.isdigit():
+        proposal_url = f"https://www.upwork.com/nx/proposals/{proposal_url}"
+    elif not proposal_url.startswith("http"):
+        proposal_url = f"https://www.upwork.com{proposal_url}"
+
     await page.goto(proposal_url, wait_until="networkidle")
 
     details = {"url": proposal_url}
 
-    # Job title
-    title_el = await page.query_selector('[data-test="job-title"], h1, .job-title')
+    # Job title — try common selectors
+    title_el = await page.query_selector('h1, h2, [data-test="job-title"], .job-title')
     if title_el:
         details["job_title"] = (await title_el.text_content() or "").strip()
 
     # Cover letter
-    cover_el = await page.query_selector('[data-test="cover-letter"], .cover-letter')
+    cover_el = await page.query_selector('[data-test="cover-letter"], .cover-letter, section:has-text("Cover Letter") p')
     if cover_el:
         details["cover_letter"] = (await cover_el.text_content() or "").strip()
 

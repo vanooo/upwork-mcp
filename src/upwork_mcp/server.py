@@ -28,9 +28,11 @@ from .tools.messages import (
 )
 from .tools.contracts import (
     ContractsParams,
+    AddManualTimeParams,
     get_contracts,
     get_contract_details,
     get_work_diary,
+    add_manual_time,
 )
 
 # Initialize FastMCP server
@@ -278,6 +280,33 @@ async def upwork_get_work_diary(
     Returns work diary with daily hours and earnings.
     """
     return await get_work_diary(contract_url, week_offset)
+
+
+@mcp.tool()
+async def upwork_add_manual_time(
+    contract_id: Annotated[str, Field(description="Contract ID (numeric) or workroom URL")],
+    start_time: Annotated[str, Field(description="Start time in 12h format, e.g. '9:00 AM'. 10-min intervals.")],
+    end_time: Annotated[str, Field(description="End time in 12h format, e.g. '12:00 PM'. 10-min intervals.")],
+    memo: Annotated[str, Field(description="Short description of work done (required, max 140 chars)")],
+    date: Annotated[str | None, Field(description="Date as 'YYYY-MM-DD'. Defaults to today.")] = None,
+    timezone: Annotated[str | None, Field(description="Timezone, e.g. 'Podgorica', 'London', 'UTC'. Partial match.")] = None,
+) -> dict:
+    """Add manual time to an hourly contract's timesheet.
+
+    IMPORTANT: This adds billable manual time. Manual time does NOT qualify
+    for Upwork Hourly Protection. Double-check start/end times before calling.
+
+    Returns status of the time entry.
+    """
+    params = AddManualTimeParams(
+        contract_id=contract_id,
+        date=date,
+        timezone=timezone,
+        start_time=start_time,
+        end_time=end_time,
+        memo=memo,
+    )
+    return await add_manual_time(params)
 
 
 # ============================================================================

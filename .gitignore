@@ -35,3 +35,4 @@ Thumbs.db
 
 # Local config (users should create their own)
 mcp-config.json
+.mcp.json

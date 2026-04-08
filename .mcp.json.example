@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "upwork": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "--directory",
+        "/path/to/upwork-mcp",
+        "run",
+        "upwork-mcp"
+      ],
+      "env": {}
+    }
+  }
+}

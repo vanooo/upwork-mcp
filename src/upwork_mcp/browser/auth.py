@@ -35,7 +35,7 @@ async def login_interactive(timeout_minutes: int = 5):
             return
 
         print("Starting Chrome...")
-        if not start_chrome_with_debug():
+        if not await start_chrome_with_debug():
             print(f"ERROR: Could not start Chrome with debug port.")
             print(f"Please start Chrome manually with:")
             print(f'  "{chrome_path}" --remote-debugging-port={CDP_PORT}')
@@ -105,7 +105,7 @@ async def check_session() -> bool:
     """Check if existing session is valid."""
     if not is_chrome_running_with_debug():
         # Start Chrome to check session
-        start_chrome_with_debug()
+        await start_chrome_with_debug()
         await asyncio.sleep(2)
 
     browser = UpworkBrowser()

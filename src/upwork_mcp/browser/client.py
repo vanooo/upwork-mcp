@@ -38,7 +38,7 @@ def is_chrome_running_with_debug() -> bool:
         return False
 
 
-def start_chrome_with_debug() -> bool:
+async def start_chrome_with_debug() -> bool:
     """Start Chrome with remote debugging enabled."""
     chrome_path = find_chrome()
     if not chrome_path:
@@ -63,7 +63,7 @@ def start_chrome_with_debug() -> bool:
     for _ in range(10):
         if is_chrome_running_with_debug():
             return True
-        asyncio.get_event_loop().run_until_complete(asyncio.sleep(0.5))
+        await asyncio.sleep(0.5)
 
     return is_chrome_running_with_debug()
 
@@ -88,7 +88,7 @@ class UpworkBrowser:
         # Ensure Chrome is running with debug port
         if not is_chrome_running_with_debug():
             print("Starting Chrome with debug port...")
-            if not start_chrome_with_debug():
+            if not await start_chrome_with_debug():
                 raise RuntimeError(
                     f"Could not start Chrome. Please start it manually with:\n"
                     f'"{find_chrome()}" --remote-debugging-port={CDP_PORT}'

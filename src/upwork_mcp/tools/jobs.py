@@ -53,70 +53,105 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
 
     jobs = []
 
-    # Get job sections (each section contains one job)
-    sections = await page.query_selector_all("section")
+    # Extract jobs using JS for better performance and accuracy
+    jobs = await page.evaluate('''(limit) => {
+        const results = [];
+        // Each job is in a section/region with a heading link to /jobs/
+        const sections = document.querySelectorAll('section, [role="region"]');
 
-    for section in sections[:params.limit * 2]:  # Check more sections
-        try:
-            job = {}
+        for (const section of sections) {
+            if (results.length >= limit) break;
 
-            # Get title from h3 or h4 link
-            title_link = await section.query_selector("h3 a, h4 a")
-            if not title_link:
-                continue
+            const job = {};
 
-            title = await title_link.text_content()
-            href = await title_link.get_attribute("href")
+            // Title from heading link
+            const titleLink = section.querySelector('h3 a[href*="/jobs/"], h4 a[href*="/jobs/"]');
+            if (!titleLink) continue;
 
-            if not title or not href or "/jobs/" not in href:
-                continue
+            const title = titleLink.textContent.trim();
+            const href = titleLink.getAttribute('href');
+            if (!title || !href) continue;
 
-            job["title"] = title.strip()
-            job["url"] = f"https://www.upwork.com{href}" if href.startswith("/") else href
+            job.title = title;
+            job.url = href.startsWith('http') ? href : 'https://www.upwork.com' + href;
 
-            # Get description snippet
-            desc_el = await section.query_selector("p, [data-test='job-description-text']")
-            if desc_el:
-                desc = await desc_el.text_content()
-                if desc:
-                    job["description"] = desc.strip()[:300]
+            // Description snippet
+            const descEl = section.querySelector('p, [data-test="job-description-text"]');
+            if (descEl) {
+                const desc = descEl.textContent.trim();
+                if (desc) job.description = desc.substring(0, 300);
+            }
 
-            # Get budget/rate info
-            for sel in ["strong", "span"]:
-                els = await section.query_selector_all(sel)
-                for el in els:
-                    text = await el.text_content()
-                    if text and ("$" in text or "hourly" in text.lower() or "fixed" in text.lower()):
-                        job["budget"] = text.strip()
-                        break
-                if "budget" in job:
-                    break
+            // Budget/rate - look for "Est. Budget:" + "$N" or "Fixed-price"/"Hourly"
+            const allSpans = section.querySelectorAll('span, div, strong');
+            const budgetParts = [];
+            for (const span of allSpans) {
+                const t = span.textContent.trim();
+                if (t === 'Fixed-price' || t === 'Hourly') job.job_type = t;
+                if (t.startsWith('Est. Budget:')) budgetParts.push(t);
+                if (t.match(/^\\$[\\d,.]+/) && span.children.length === 0) {
+                    budgetParts.push(t);
+                }
+                if (t === 'Intermediate' || t === 'Entry Level' || t === 'Expert') {
+                    job.experience_level = t;
+                }
+            }
+            if (budgetParts.length > 0) {
+                const amount = budgetParts.find(p => p.startsWith('$'));
+                if (amount) job.budget = amount;
+                else job.budget = budgetParts.join(' ');
+            }
 
-            # Get skills
-            skill_els = await section.query_selector_all("button, [class*='skill'], [class*='token']")
-            skills = []
-            for el in skill_els[:8]:
-                text = await el.text_content()
-                if text and len(text.strip()) > 1 and len(text.strip()) < 30:
-                    skills.append(text.strip())
-            if skills:
-                job["skills"] = skills
+            // Skills - links inside group > list (exclude nav buttons)
+            const skillList = section.querySelector('group list, [role="group"] list, [role="group"] ul');
+            const skillLinks = skillList
+                ? skillList.querySelectorAll('a')
+                : section.querySelectorAll('a[href*="ontology_skill_uid"]');
+            const skills = [];
+            for (const link of skillLinks) {
+                const t = link.textContent.trim();
+                if (t && t.length > 1 && t.length < 40) skills.push(t);
+            }
+            if (skills.length > 0) job.skills = skills;
 
-            # Get posted time
-            time_els = await section.query_selector_all("span, small")
-            for el in time_els:
-                text = await el.text_content()
-                if text and ("ago" in text.lower() or "posted" in text.lower()):
-                    job["posted"] = text.strip()
-                    break
+            // Posted time - only leaf elements to avoid picking up parent text
+            for (const span of allSpans) {
+                if (span.children.length > 0) continue;
+                const t = span.textContent.trim();
+                if (t.match(/^\\d+\\s+(minute|hour|day|week|month)s?\\s+ago$/i)) {
+                    job.posted = t;
+                    break;
+                }
+            }
 
-            jobs.append(job)
+            // Client info
+            for (const span of allSpans) {
+                const t = span.textContent.trim();
+                if (t.match(/Rating is [\\d.]+ out of 5/)) {
+                    job.client_rating = t.match(/([\\d.]+)/)[1];
+                }
+                if (t.match(/^\\$[\\d,.]+[KMB]?\\+?$/) && span.nextElementSibling &&
+                    span.nextElementSibling.textContent.trim() === 'spent') {
+                    job.client_spent = t + ' spent';
+                }
+                if (t === 'Payment verified') job.payment_verified = true;
+            }
 
-            if len(jobs) >= params.limit:
-                break
+            // Proposals count
+            for (const span of allSpans) {
+                const t = span.textContent.trim();
+                if (t.match(/^(Less than \\d+|\\d+ to \\d+|\\d+\\+?)$/) && span.previousElementSibling &&
+                    span.previousElementSibling.textContent.includes('Proposals')) {
+                    job.proposals = t;
+                }
+            }
 
-        except Exception:
-            continue
+            results.push(job);
+        }
+        return results;
+    }''', params.limit)
+
+    jobs = jobs or []
 
     return jobs
 

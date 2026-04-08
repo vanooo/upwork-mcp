@@ -103,7 +103,7 @@ async def run_tests():
         # Test 7: Messages Page
         print("Test 7: Messages Page...")
         try:
-            page = await browser.navigate("https://www.upwork.com/nx/messages")
+            page = await browser.navigate("https://www.upwork.com/ab/messages/rooms/")
             await asyncio.sleep(2)
             current_url = page.url
             if "messages" in current_url:

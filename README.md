@@ -142,40 +142,6 @@ Options:
   --transport    MCP transport type (default: stdio)
 ```
 
-## Development
-
-### Project Structure
-
-```
-upwork-mcp/
-├── pyproject.toml
-├── README.md
-├── src/upwork_mcp/
-│   ├── __init__.py
-│   ├── server.py           # MCP server entry point
-│   ├── browser/
-│   │   ├── client.py       # Patchright browser wrapper
-│   │   └── auth.py         # Login flow
-│   ├── tools/
-│   │   ├── jobs.py         # Job search and details
-│   │   ├── profile.py      # Profile and connects
-│   │   ├── proposals.py    # Proposal management
-│   │   ├── messages.py     # Messaging
-│   │   └── contracts.py    # Contract management
-│   └── utils/
-│       ├── config.py       # Configuration
-│       └── logging.py      # Logging setup
-├── tests/
-└── scripts/
-    └── test_all.py
-```
-
-### Running tests
-
-```bash
-uv run python scripts/test_all.py
-```
-
 ## Session Storage
 
 Session data is stored in `~/.upwork-mcp/profile/`. This includes browser cookies and local storage that persist your Upwork login.

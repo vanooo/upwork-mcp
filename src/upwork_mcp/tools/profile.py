@@ -79,7 +79,7 @@ async def get_connects_balance() -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    connects = {}
+    connects = {"available": 0}
 
     await page.goto("https://www.upwork.com/nx/plans/connects/balance", wait_until="networkidle")
 
@@ -89,6 +89,8 @@ async def get_connects_balance() -> dict:
         numbers = re.findall(r'\d+', text)
         if numbers:
             connects["available"] = int(numbers[0])
+        else:
+            connects["available"] = 0
 
         pending_el = await page.query_selector('[data-test="pending-connects"]')
         if pending_el:
@@ -96,6 +98,8 @@ async def get_connects_balance() -> dict:
             numbers = re.findall(r'\d+', text)
             if numbers:
                 connects["pending"] = int(numbers[0])
+            else:
+                connects["pending"] = 0
 
     return connects
 

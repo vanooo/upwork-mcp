@@ -1,7 +1,6 @@
 """Job search and details tools for Upwork MCP."""
 
 import re
-import asyncio
 import urllib.parse
 from pydantic import BaseModel, Field
 from ..browser.client import get_browser
@@ -62,7 +61,10 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
 
     url = f"{base_url}?{urllib.parse.urlencode(query_params)}"
     await page.goto(url, wait_until="networkidle")
-    await asyncio.sleep(3)
+    try:
+        await page.wait_for_selector("section", timeout=10000)
+    except Exception:
+        pass
 
     jobs = []
 
@@ -150,7 +152,6 @@ async def get_job_details(params: JobDetailsParams) -> dict:
         url = f"https://www.upwork.com/jobs/{url}"
 
     await page.goto(url, wait_until="networkidle")
-    await asyncio.sleep(3)
 
     job = {"url": url}
 

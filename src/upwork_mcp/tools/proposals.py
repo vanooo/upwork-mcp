@@ -198,10 +198,14 @@ async def submit_proposal(params: SubmitProposalParams) -> dict:
         if bid_input:
             await bid_input.fill(str(params.bid))
 
-    # Fill cover letter
-    cover_textarea = await page.query_selector('[data-test="cover-letter-input"], textarea[name*="cover"], textarea')
+    # Fill cover letter — use type() since Upwork uses a contenteditable div
+    cover_textarea = await page.query_selector(
+        '[data-test="cover-letter-input"], [contenteditable], textarea[name*="cover"], textarea'
+    )
     if cover_textarea:
-        await cover_textarea.fill(params.cover_letter)
+        await cover_textarea.type(params.cover_letter)
+    else:
+        return {"status": "error", "message": "Cover letter field not found — cannot submit proposal"}
 
     # Answer screening questions if provided
     if params.answers:
@@ -225,6 +229,16 @@ async def submit_proposal(params: SubmitProposalParams) -> dict:
         return {"status": "error", "message": "Submit button not found"}
 
     await submit_btn.click()
+
+    # Handle the "Confirm Connects" modal Upwork shows before final submission
+    try:
+        confirm_btn = await page.wait_for_selector(
+            '[data-test="confirm-submit-button"], button:has-text("Submit Proposal"), button:has-text("Confirm")',
+            timeout=5000,
+        )
+        await confirm_btn.click()
+    except Exception:
+        pass  # Dialog may not appear on all job types
 
     # Wait for confirmation
     try:

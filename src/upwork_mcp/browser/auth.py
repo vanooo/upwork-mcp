@@ -1,47 +1,22 @@
-"""Authentication flow for Upwork using CDP."""
+"""Authentication flow for Upwork."""
 
 import asyncio
-from pathlib import Path
 import shutil
-from .client import (
-    UpworkBrowser,
-    find_chrome,
-    is_chrome_running_with_debug,
-    start_chrome_with_debug,
-    CDP_PORT,
-    PROFILE_DIR,
-)
+from .client import UpworkBrowser, PROFILE_DIR
 
 
 async def login_interactive(timeout_minutes: int = 5):
     """Open Chrome for manual login to Upwork.
 
-    Uses CDP to connect to a real Chrome instance, avoiding
-    the "controlled by automated test software" detection.
+    Launches Chrome with the saved profile so login cookies persist.
 
     Args:
         timeout_minutes: How long to wait for user to complete login
     """
     print("=" * 60)
-    print("UPWORK LOGIN (CDP Mode)")
+    print("UPWORK LOGIN")
     print("=" * 60)
     print()
-
-    # Ensure Chrome is running with debug port
-    if not is_chrome_running_with_debug():
-        chrome_path = find_chrome()
-        if not chrome_path:
-            print("ERROR: Chrome not found. Please install Google Chrome.")
-            return
-
-        print("Starting Chrome...")
-        if not start_chrome_with_debug():
-            print(f"ERROR: Could not start Chrome with debug port.")
-            print(f"Please start Chrome manually with:")
-            print(f'  "{chrome_path}" --remote-debugging-port={CDP_PORT}')
-            return
-
-        await asyncio.sleep(2)
 
     browser = UpworkBrowser(timeout=60000)
 
@@ -63,13 +38,13 @@ async def login_interactive(timeout_minutes: int = 5):
         await page.goto("https://www.upwork.com/ab/account-security/login")
 
         # Wait for successful login - user should be redirected to dashboard
-        start_time = asyncio.get_event_loop().time()
+        start_time = asyncio.get_running_loop().time()
         timeout_seconds = timeout_minutes * 60
 
         while True:
             await asyncio.sleep(3)
 
-            elapsed = asyncio.get_event_loop().time() - start_time
+            elapsed = asyncio.get_running_loop().time() - start_time
             if elapsed > timeout_seconds:
                 print()
                 print("Timeout reached.")
@@ -103,11 +78,6 @@ async def login_interactive(timeout_minutes: int = 5):
 
 async def check_session() -> bool:
     """Check if existing session is valid."""
-    if not is_chrome_running_with_debug():
-        # Start Chrome to check session
-        start_chrome_with_debug()
-        await asyncio.sleep(2)
-
     browser = UpworkBrowser()
     try:
         await browser.start()

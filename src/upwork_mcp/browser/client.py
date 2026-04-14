@@ -1,6 +1,5 @@
 """Browser client for Upwork automation using Patchright."""
 
-import asyncio
 import os
 import threading
 from typing import Any
@@ -38,7 +37,7 @@ class UpworkBrowser:
 
     async def start(self) -> Page:
         """Launch Chrome with persistent profile (anti-detection mode)."""
-        if self._started and self._page:
+        if self._started and self._page and not self._page.is_closed():
             return self._page
 
         chrome_path = find_chrome()
@@ -75,10 +74,18 @@ class UpworkBrowser:
         return self._page
 
     async def get_page(self) -> Page:
-        """Get or create page instance."""
-        if not self._started or not self._page:
+        """Get a fresh page from the browser context.
+
+        Creates a new page per call so concurrent tool calls don't race-navigate
+        the same tab. Detects a crashed Chrome context and restarts automatically.
+        """
+        if not self._started or not self._context or self._context.is_closed():
+            self._started = False
+            self._page = None
             return await self.start()
-        return self._page
+        page = await self._context.new_page()
+        page.set_default_timeout(self.timeout)
+        return page
 
     async def close(self):
         """Close browser context and playwright."""
@@ -96,23 +103,15 @@ class UpworkBrowser:
         page = await self.get_page()
         try:
             await page.goto("https://www.upwork.com/nx/find-work/best-matches", wait_until="domcontentloaded")
-
-            # Wait for page to stabilize (Cloudflare or content)
-            for _ in range(10):
-                await asyncio.sleep(2)
-                title = await page.title()
-                if "moment" not in title.lower():
-                    break
+            await page.wait_for_load_state("networkidle", timeout=20000)
 
             current_url = page.url.lower()
             title = await page.title()
 
-            # Check for Cloudflare (still showing)
             if "moment" in title.lower():
                 print("Cloudflare challenge detected. Please solve it in the browser window.")
                 return False
 
-            # Check for login redirect
             if "login" in current_url or "ab/account-security" in current_url:
                 return False
 

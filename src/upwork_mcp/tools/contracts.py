@@ -225,6 +225,9 @@ async def get_work_diary(contract_url: str, week_offset: int = 0) -> dict:
 
     Returns work diary with daily hours and screenshots.
     """
+    if week_offset < 0:
+        raise ValueError(f"week_offset must be >= 0, got {week_offset}")
+
     browser = get_browser()
     await browser.ensure_logged_in()
     page = await browser.get_page()

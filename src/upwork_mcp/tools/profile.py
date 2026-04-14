@@ -1,5 +1,6 @@
 """Profile and connects tools for Upwork MCP."""
 
+import re
 from ..browser.client import get_browser
 
 
@@ -63,9 +64,11 @@ async def get_my_profile() -> dict:
     if complete_el:
         profile["profile_completeness"] = (await complete_el.text_content() or "").strip()
 
-    # Get connects balance
+    # Get connects balance (flatten to avoid nested dict)
     connects = await get_connects_balance()
-    profile["connects"] = connects
+    profile["connects_available"] = connects.get("available")
+    if "pending" in connects:
+        profile["connects_pending"] = connects["pending"]
 
     return profile
 
@@ -89,8 +92,6 @@ async def get_connects_balance() -> dict:
     available_el = await page.query_selector('[data-test="connects-available"], .connects-balance, [data-cy="available-connects"]')
     if available_el:
         text = (await available_el.text_content() or "").strip()
-        # Extract number
-        import re
         numbers = re.findall(r'\d+', text)
         if numbers:
             connects["available"] = int(numbers[0])
@@ -101,7 +102,6 @@ async def get_connects_balance() -> dict:
         connects_el = await page.query_selector('[data-test="connects-count"], .connects-count')
         if connects_el:
             text = (await connects_el.text_content() or "").strip()
-            import re
             numbers = re.findall(r'\d+', text)
             if numbers:
                 connects["available"] = int(numbers[0])
@@ -110,7 +110,6 @@ async def get_connects_balance() -> dict:
     pending_el = await page.query_selector('[data-test="pending-connects"]')
     if pending_el:
         text = (await pending_el.text_content() or "").strip()
-        import re
         numbers = re.findall(r'\d+', text)
         if numbers:
             connects["pending"] = int(numbers[0])

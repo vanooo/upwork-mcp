@@ -1,5 +1,7 @@
 """Messaging tools for Upwork MCP."""
 
+import re
+import asyncio
 from pydantic import BaseModel, Field
 from ..browser.client import get_browser
 
@@ -223,7 +225,6 @@ async def send_message(params: SendMessageParams) -> dict:
         await send_btn.click()
 
     # Wait for message to appear
-    import asyncio
     await asyncio.sleep(2)
 
     # Verify message was sent by checking if input is cleared
@@ -249,7 +250,6 @@ async def get_unread_count() -> dict:
     unread_el = await page.query_selector('[data-test="messages-badge"], .messages-count, .unread-count')
     if unread_el:
         text = (await unread_el.text_content() or "").strip()
-        import re
         numbers = re.findall(r'\d+', text)
         if numbers:
             return {"unread_count": int(numbers[0])}

@@ -1,5 +1,6 @@
 """Proposal tools for Upwork MCP."""
 
+import re
 from pydantic import BaseModel, Field
 from ..browser.client import get_browser
 
@@ -108,7 +109,6 @@ async def _extract_proposal(el) -> dict | None:
     connects_el = await el.query_selector('[data-test="connects-used"], .connects')
     if connects_el:
         text = (await connects_el.text_content() or "").strip()
-        import re
         numbers = re.findall(r'\d+', text)
         if numbers:
             proposal["connects_used"] = int(numbers[0])
@@ -215,7 +215,6 @@ async def submit_proposal(params: SubmitProposalParams) -> dict:
     connects_required = 0
     if connects_el:
         text = (await connects_el.text_content() or "")
-        import re
         numbers = re.findall(r'\d+', text)
         if numbers:
             connects_required = int(numbers[0])

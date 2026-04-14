@@ -2,9 +2,10 @@
 
 import asyncio
 import os
+import threading
 from typing import Any
 from patchright.async_api import async_playwright, BrowserContext, Page
-from ..utils.config import PROFILE_DIR
+from ..utils.config import PROFILE_DIR, BROWSER_HEADLESS, BROWSER_TIMEOUT
 
 # Real Chrome paths by platform
 CHROME_PATHS = [
@@ -60,7 +61,7 @@ class UpworkBrowser:
         self._context = await self._playwright.chromium.launch_persistent_context(
             user_data_dir=str(PROFILE_DIR),
             executable_path=chrome_path,
-            headless=False,
+            headless=self.headless,
             args=[
                 "--no-first-run",
                 "--no-default-browser-check",
@@ -175,19 +176,25 @@ class UpworkBrowser:
 
 # Global browser instance
 _browser: UpworkBrowser | None = None
+_browser_lock = threading.Lock()
 
 
-def get_browser(headless: bool = False, timeout: int = 30000) -> UpworkBrowser:
-    """Get or create global browser instance."""
+def get_browser(headless: bool = BROWSER_HEADLESS, timeout: int = BROWSER_TIMEOUT) -> UpworkBrowser:
+    """Get or create global browser instance. Defaults read from config."""
     global _browser
-    if _browser is None:
-        _browser = UpworkBrowser(headless=headless, timeout=timeout)
+    with _browser_lock:
+        if _browser is None:
+            _browser = UpworkBrowser(headless=headless, timeout=timeout)
+        elif _browser is not None and not _browser._started:
+            _browser.headless = headless
+            _browser.timeout = timeout
     return _browser
 
 
 async def close_browser():
     """Close global browser instance."""
     global _browser
-    if _browser:
-        await _browser.close()
-        _browser = None
+    with _browser_lock:
+        if _browser:
+            await _browser.close()
+            _browser = None

@@ -10,6 +10,9 @@ from ..browser.client import get_browser
 class JobSearchParams(BaseModel):
     """Parameters for job search."""
     query: str = Field(description="Search keywords")
+    category: str | None = Field(default=None, description="Job category")
+    budget_min: int | None = Field(default=None, description="Minimum budget in USD")
+    budget_max: int | None = Field(default=None, description="Maximum budget in USD")
     experience_level: str | None = Field(
         default=None,
         description="Experience level: entry, intermediate, or expert"
@@ -18,7 +21,7 @@ class JobSearchParams(BaseModel):
         default=None,
         description="Job type: hourly or fixed"
     )
-    limit: int = Field(default=10, ge=1, le=50, description="Maximum number of results")
+    limit: int = Field(default=20, ge=1, le=50, description="Maximum number of results")
 
 
 class JobDetailsParams(BaseModel):
@@ -32,6 +35,7 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
     Returns a list of job summaries with title, budget, and URL.
     """
     browser = get_browser()
+    await browser.ensure_logged_in()
     page = await browser.get_page()
 
     # Build search URL
@@ -46,6 +50,15 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
         level = level_map.get(params.experience_level.lower())
         if level:
             query_params["contractor_tier"] = level
+
+    if params.category:
+        query_params["category2_uid"] = params.category
+
+    if params.budget_min is not None:
+        query_params["amount_min"] = str(params.budget_min)
+
+    if params.budget_max is not None:
+        query_params["amount_max"] = str(params.budget_max)
 
     url = f"{base_url}?{urllib.parse.urlencode(query_params)}"
     await page.goto(url, wait_until="networkidle")
@@ -128,6 +141,7 @@ async def get_job_details(params: JobDetailsParams) -> dict:
     skills required, and application requirements.
     """
     browser = get_browser()
+    await browser.ensure_logged_in()
     page = await browser.get_page()
 
     # Normalize URL

@@ -13,10 +13,10 @@ MCP (Model Context Protocol) server for Upwork via browser automation. Enables C
 
 ## How It Works
 
-This MCP uses **Chrome DevTools Protocol (CDP)** to connect to your real Chrome browser. This approach:
+This MCP uses **Patchright** (`launch_persistent_context`) to control a real Chrome browser with your saved profile. This approach:
 - Bypasses Cloudflare's "automated test software" detection
-- Uses your real browser profile with history and cookies
-- Requires Chrome to be running with debug port enabled
+- Uses your real browser profile with saved cookies and history
+- Does not require Chrome to be running separately beforehand
 
 ## Installation
 
@@ -35,17 +35,17 @@ uv sync
 
 ## Authentication
 
-The server connects to Chrome via CDP (Chrome DevTools Protocol).
+The server launches Chrome directly using a persistent profile directory.
 
 ### First-time setup
 
 ```bash
-# Start login flow - opens Chrome with debug port
+# Start login flow - opens Chrome with your profile
 uv run upwork-mcp --login
 ```
 
 This will:
-1. Start Chrome with `--remote-debugging-port=9222`
+1. Launch Chrome with your saved profile (`~/.upwork-mcp/profile/`)
 2. Navigate to Upwork login page
 3. Wait for you to complete login (click Cloudflare checkbox, enter credentials)
 4. Save session to `~/.upwork-mcp/chrome-profile/`

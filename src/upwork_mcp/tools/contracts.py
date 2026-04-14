@@ -1,5 +1,7 @@
 """Contract tools for Upwork MCP."""
 
+import re
+from urllib.parse import urlparse, urlunparse
 from pydantic import BaseModel, Field
 from ..browser.client import get_browser
 
@@ -227,9 +229,13 @@ async def get_work_diary(contract_url: str, week_offset: int = 0) -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    # Navigate to work diary
-    # The exact URL structure may vary
-    diary_url = contract_url.replace("/contracts/", "/work-diary/")
+    # Navigate to work diary, offset to requested week
+    from datetime import date, timedelta
+    week_start = date.today() - timedelta(days=date.today().weekday() + week_offset * 7)
+    parsed = urlparse(contract_url)
+    new_path = re.sub(r"/contracts?/", "/work-diary/", parsed.path)
+    diary_url = urlunparse(parsed._replace(path=new_path, query=""))
+    diary_url = f"{diary_url}?date={week_start.isoformat()}"
     await page.goto(diary_url, wait_until="networkidle")
 
     diary = {"contract_url": contract_url, "days": []}

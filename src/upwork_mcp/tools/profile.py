@@ -74,21 +74,15 @@ async def get_my_profile() -> dict:
 
 
 async def get_connects_balance() -> dict:
-    """Get current Upwork Connects balance and usage.
-
-    Returns the number of available connects, pending connects,
-    and connects balance details.
-    """
+    """Get current Upwork Connects balance and usage."""
     browser = get_browser()
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    # Navigate to connects page
-    await page.goto("https://www.upwork.com/nx/plans/connects/balance", wait_until="networkidle")
-
     connects = {}
 
-    # Available connects
+    await page.goto("https://www.upwork.com/nx/plans/connects/balance", wait_until="networkidle")
+
     available_el = await page.query_selector('[data-test="connects-available"], .connects-balance, [data-cy="available-connects"]')
     if available_el:
         text = (await available_el.text_content() or "").strip()
@@ -96,23 +90,12 @@ async def get_connects_balance() -> dict:
         if numbers:
             connects["available"] = int(numbers[0])
 
-    # If we couldn't find it, try the header/sidebar on main page
-    if "available" not in connects:
-        await page.goto("https://www.upwork.com/nx/find-work/", wait_until="networkidle")
-        connects_el = await page.query_selector('[data-test="connects-count"], .connects-count')
-        if connects_el:
-            text = (await connects_el.text_content() or "").strip()
+        pending_el = await page.query_selector('[data-test="pending-connects"]')
+        if pending_el:
+            text = (await pending_el.text_content() or "").strip()
             numbers = re.findall(r'\d+', text)
             if numbers:
-                connects["available"] = int(numbers[0])
-
-    # Try to get additional connects info
-    pending_el = await page.query_selector('[data-test="pending-connects"]')
-    if pending_el:
-        text = (await pending_el.text_content() or "").strip()
-        numbers = re.findall(r'\d+', text)
-        if numbers:
-            connects["pending"] = int(numbers[0])
+                connects["pending"] = int(numbers[0])
 
     return connects
 

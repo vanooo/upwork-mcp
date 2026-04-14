@@ -301,6 +301,8 @@ async def upwork_check_session() -> dict:
         }
     except Exception as e:
         return {"logged_in": False, "error": str(e)}
+    finally:
+        await close_browser()
 
 
 @mcp.tool()

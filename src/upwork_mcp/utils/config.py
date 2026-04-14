@@ -2,10 +2,15 @@
 
 import os
 from pathlib import Path
-from dotenv import load_dotenv
 
-# Load environment variables
-load_dotenv()
+
+def _load_env():
+    """Load .env file if present. Called once at module init."""
+    from dotenv import load_dotenv
+    load_dotenv()
+
+
+_load_env()
 
 # Base directories
 DATA_DIR = Path.home() / ".upwork-mcp"

@@ -164,27 +164,34 @@ async def get_job_details(params: JobDetailsParams) -> dict:
     if desc_el:
         job["description"] = (await desc_el.text_content() or "").strip()
 
-    # Get all text blocks to find budget, experience, etc.
-    all_text = await page.query_selector_all("p, span, div")
-    for el in all_text:
-        text = await el.text_content()
-        if not text:
-            continue
-        text = text.strip()
+    # Budget — targeted selectors only
+    for budget_sel in [
+        "[data-test='budget']",
+        "[data-test='price']",
+        "[class*='budget']",
+        "[class*='price']",
+        "strong",
+    ]:
+        budget_el = await page.query_selector(budget_sel)
+        if budget_el:
+            text = (await budget_el.text_content() or "").strip()
+            if "$" in text and len(text) < 50:
+                job["budget"] = text
+                break
 
-        # Budget
-        if "$" in text and len(text) < 50 and not job.get("budget"):
-            job["budget"] = text
+    # Experience level
+    exp_el = await page.query_selector(
+        "[data-test='experience-level'], [data-cy='experience-level'], [class*='experience']"
+    )
+    if exp_el:
+        job["experience_level"] = (await exp_el.text_content() or "").strip()
 
-        # Experience level
-        if any(x in text.lower() for x in ["entry level", "intermediate", "expert"]):
-            if not job.get("experience_level"):
-                job["experience_level"] = text
-
-        # Project length
-        if any(x in text.lower() for x in ["less than", "1 to 3", "3 to 6", "more than"]):
-            if "month" in text.lower() and not job.get("project_length"):
-                job["project_length"] = text
+    # Project length
+    dur_el = await page.query_selector(
+        "[data-test='duration'], [data-cy='duration'], [class*='duration'], [class*='project-length']"
+    )
+    if dur_el:
+        job["project_length"] = (await dur_el.text_content() or "").strip()
 
     # Skills
     skill_els = await page.query_selector_all("[class*='skill'], [class*='token'], button")

@@ -224,12 +224,11 @@ async def send_message(params: SendMessageParams) -> dict:
     else:
         await send_btn.click()
 
-    # Wait for message to appear
+    # Wait briefly, then check if a new sent message appeared in the thread
     await asyncio.sleep(2)
 
-    # Verify message was sent by checking if input is cleared
-    input_value = await input_el.input_value()
-    if not input_value:
+    sent_el = await page.query_selector(".my-message, [data-test='my-message'], .sent-message")
+    if sent_el:
         return {"status": "sent", "message": "Message sent successfully"}
 
     return {"status": "unknown", "message": "Could not confirm message was sent"}

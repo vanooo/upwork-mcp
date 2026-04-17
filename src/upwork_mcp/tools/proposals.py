@@ -1,5 +1,6 @@
 """Proposal tools for Upwork MCP."""
 
+import asyncio
 from pydantic import BaseModel, Field
 from ..browser.client import get_browser
 
@@ -32,14 +33,14 @@ async def get_proposals(params: ProposalsParams) -> list[dict]:
     page = await browser.get_page()
 
     url = "https://www.upwork.com/nx/proposals/"
-    await page.goto(url, wait_until="networkidle")
+    await page.goto(url, wait_until="domcontentloaded")
 
     # Click the right tab if not "active"
     if params.status.lower() == "archived":
         tab = await page.query_selector('button[role="tab"]:has-text("Archived")')
         if tab:
             await tab.click()
-            await page.wait_for_load_state("networkidle")
+            await page.wait_for_selector('a[href*="/nx/proposals/"]', timeout=15000)
 
     proposals = await page.evaluate('''(limit) => {
         const results = [];
@@ -119,7 +120,7 @@ async def get_proposal_details(proposal_url: str) -> dict:
     elif not proposal_url.startswith("http"):
         proposal_url = f"https://www.upwork.com{proposal_url}"
 
-    await page.goto(proposal_url, wait_until="networkidle")
+    await page.goto(proposal_url, wait_until="domcontentloaded")
 
     details = {"url": proposal_url}
 
@@ -168,7 +169,7 @@ async def submit_proposal(params: SubmitProposalParams) -> dict:
     page = await browser.get_page()
 
     # Navigate to job page first
-    await page.goto(params.job_url, wait_until="networkidle")
+    await page.goto(params.job_url, wait_until="domcontentloaded")
 
     # Click apply button
     apply_btn = await page.query_selector('[data-test="apply-button"], button:has-text("Apply Now")')
@@ -176,7 +177,7 @@ async def submit_proposal(params: SubmitProposalParams) -> dict:
         return {"status": "error", "message": "Apply button not found. Job may be closed or unavailable."}
 
     await apply_btn.click()
-    await page.wait_for_load_state("networkidle")
+    await page.wait_for_selector('textarea, [data-test="cover-letter-input"]', timeout=15000)
 
     # Fill in rate/bid
     if params.rate:
@@ -248,7 +249,7 @@ async def withdraw_proposal(proposal_url: str) -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    await page.goto(proposal_url, wait_until="networkidle")
+    await page.goto(proposal_url, wait_until="domcontentloaded")
 
     # Find withdraw button
     withdraw_btn = await page.query_selector('[data-test="withdraw-button"], button:has-text("Withdraw")')

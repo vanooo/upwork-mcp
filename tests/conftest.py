@@ -13,6 +13,6 @@ async def browser():
     """Create browser instance for tests."""
     from upwork_mcp.browser.client import UpworkBrowser
 
-    browser = UpworkBrowser(headless=True, timeout=30000)
+    browser = UpworkBrowser(headless=True, timeout=90000)
     yield browser
     await browser.close()

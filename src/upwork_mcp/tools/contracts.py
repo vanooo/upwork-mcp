@@ -30,7 +30,7 @@ async def get_contracts(params: ContractsParams | None = None) -> list[dict]:
 
     # Navigate to contracts page
     url = "https://www.upwork.com/nx/wm/freelancer/contracts/"
-    await page.goto(url, wait_until="networkidle")
+    await page.goto(url, wait_until="domcontentloaded")
 
     contracts = []
 
@@ -167,7 +167,7 @@ async def get_contract_details(contract_url: str) -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    await page.goto(contract_url, wait_until="networkidle")
+    await page.goto(contract_url, wait_until="domcontentloaded")
 
     details = {"url": contract_url}
 
@@ -246,7 +246,7 @@ async def get_work_diary(contract_url: str, week_offset: int = 0) -> dict:
     if "/timesheet" not in diary_url:
         diary_url = contract_url.rstrip("/") + "/timesheet"
 
-    await page.goto(diary_url, wait_until="networkidle")
+    await page.goto(diary_url, wait_until="domcontentloaded")
 
     diary = {"contract_url": contract_url, "days": []}
 
@@ -316,7 +316,8 @@ async def add_manual_time(params: AddManualTimeParams) -> dict:
     else:
         url = f"https://www.upwork.com/nx/wm/workroom/{contract_id}/timesheet"
 
-    await page.goto(url, wait_until="networkidle")
+    await page.goto(url, wait_until="domcontentloaded")
+    await asyncio.sleep(3)
 
     # Click "Add time" button
     add_btn = await page.evaluate('''() => {
@@ -434,7 +435,10 @@ async def add_manual_time(params: AddManualTimeParams) -> dict:
 
 
 async def _select_dropdown_option(page, modal, dropdown_index: int, value: str):
-    """Select an option from an air3-dropdown by index and matching text."""
+    """Select an option from an air3-dropdown by index and matching text.
+
+    Handles Upwork's virtualized dropdowns by scrolling to render off-screen options.
+    """
     # Open the dropdown
     await page.evaluate('''(index) => {
         const modal = document.querySelector('.air3-modal');
@@ -448,22 +452,38 @@ async def _select_dropdown_option(page, modal, dropdown_index: int, value: str):
 
     await asyncio.sleep(0.7)
 
-    # Find and click the matching option (search in entire modal, not just dropdown)
-    result = await page.evaluate('''(value) => {
-        const modal = document.querySelector('.air3-modal');
-        if (!modal) return 'no modal';
+    # Try to find and click the option, scrolling through virtualized list if needed
+    for attempt in range(20):
+        result = await page.evaluate('''(args) => {
+            const [value, shouldScroll] = args;
+            const modal = document.querySelector('.air3-modal');
+            if (!modal) return 'no modal';
 
-        const items = modal.querySelectorAll('.air3-menu-item');
-        const valueLower = value.toLowerCase().trim();
+            const items = modal.querySelectorAll('.air3-menu-item');
+            const valueLower = value.toLowerCase().trim();
 
-        for (const item of items) {
-            const text = item.textContent.trim().toLowerCase().split('\\n')[0].trim();
-            if (text === valueLower || text.includes(valueLower)) {
-                item.click();
-                return 'selected: ' + item.textContent.trim().split('\\n')[0].trim();
+            for (const item of items) {
+                const text = item.textContent.trim().toLowerCase().split('\\n')[0].trim();
+                if (text === valueLower || text.includes(valueLower)) {
+                    item.click();
+                    return 'selected: ' + item.textContent.trim().split('\\n')[0].trim();
+                }
             }
-        }
-        return 'option not found: ' + value + ' (available: ' + items.length + ')';
-    }''', value)
 
-    return result
+            if (shouldScroll) {
+                // Find the scrollable container and scroll down to load more items
+                const menuList = modal.querySelector('.air3-menu-list, [role="listbox"], .air3-dropdown-menu');
+                if (menuList) {
+                    menuList.scrollTop += 300;
+                }
+            }
+
+            return 'not found yet (' + items.length + ' visible)';
+        }''', [value, attempt > 0])
+
+        if result and result.startswith('selected:'):
+            return result
+
+        await asyncio.sleep(0.3)
+
+    return f'option not found: {value} (scrolled through all items)'

@@ -71,7 +71,7 @@ async def start_chrome_with_debug() -> bool:
 class UpworkBrowser:
     """Manages browser instance for Upwork automation via CDP."""
 
-    def __init__(self, headless: bool = False, timeout: int = 30000):
+    def __init__(self, headless: bool = False, timeout: int = 90000):
         self.headless = headless  # Ignored for CDP mode
         self.timeout = timeout
         self._playwright = None
@@ -217,7 +217,7 @@ class UpworkBrowser:
 _browser: UpworkBrowser | None = None
 
 
-def get_browser(headless: bool = False, timeout: int = 30000) -> UpworkBrowser:
+def get_browser(headless: bool = False, timeout: int = 90000) -> UpworkBrowser:
     """Get or create global browser instance."""
     global _browser
     if _browser is None:

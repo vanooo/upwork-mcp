@@ -16,7 +16,7 @@ async def get_my_profile() -> dict:
     profile = {}
 
     # Get name and title from find-work sidebar
-    await page.goto("https://www.upwork.com/nx/find-work/best-matches", wait_until="networkidle")
+    await page.goto("https://www.upwork.com/nx/find-work/best-matches", wait_until="domcontentloaded")
 
     sidebar_data = await page.evaluate('''() => {
         const result = {};
@@ -78,7 +78,7 @@ async def get_my_profile() -> dict:
     profile.update(sidebar_data or {})
 
     # Now get stats from my-stats page
-    await page.goto("https://www.upwork.com/nx/my-stats/", wait_until="networkidle")
+    await page.goto("https://www.upwork.com/nx/my-stats/", wait_until="domcontentloaded")
 
     stats_data = await page.evaluate('''() => {
         const result = {};
@@ -166,7 +166,7 @@ async def get_connects_balance() -> dict:
     connects = {}
 
     # Navigate to connects history page
-    await page.goto("https://www.upwork.com/nx/plans/connects/history/", wait_until="networkidle")
+    await page.goto("https://www.upwork.com/nx/plans/connects/history/", wait_until="domcontentloaded")
 
     # Balance from heading "N Connects"
     balance = await page.evaluate('''() => {
@@ -192,7 +192,7 @@ async def get_profile_stats() -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    await page.goto("https://www.upwork.com/nx/my-stats/", wait_until="networkidle")
+    await page.goto("https://www.upwork.com/nx/my-stats/", wait_until="domcontentloaded")
 
     stats = {}
 

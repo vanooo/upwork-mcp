@@ -384,8 +384,8 @@ Examples:
     parser.add_argument(
         "--timeout",
         type=int,
-        default=30000,
-        help="Page timeout in milliseconds (default: 30000)",
+        default=90000,
+        help="Page timeout in milliseconds (default: 90000)",
     )
     parser.add_argument(
         "--transport",

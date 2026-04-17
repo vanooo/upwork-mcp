@@ -35,7 +35,7 @@ async def run_tests():
     # Test 2: Browser Launch
     print("Test 2: Browser Launch...")
     try:
-        browser = UpworkBrowser(headless=True, timeout=30000)
+        browser = UpworkBrowser(headless=True, timeout=90000)
         page = await browser.start()
         if page:
             results.append(("Browser Launch", "PASS", "Page object returned"))

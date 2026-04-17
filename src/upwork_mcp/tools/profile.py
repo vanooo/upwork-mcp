@@ -13,59 +13,142 @@ async def get_my_profile() -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    await page.goto("https://www.upwork.com/freelancers/settings/profile", wait_until="networkidle")
-
     profile = {}
 
-    # Name
-    name_el = await page.query_selector('[data-test="profile-name"], h1, .profile-name')
-    if name_el:
-        profile["name"] = (await name_el.text_content() or "").strip()
+    # Get name and title from find-work sidebar
+    await page.goto("https://www.upwork.com/nx/find-work/best-matches", wait_until="domcontentloaded")
 
-    # Professional title
-    title_el = await page.query_selector('[data-test="profile-title"], .profile-title, [data-cy="title"]')
-    if title_el:
-        profile["title"] = (await title_el.text_content() or "").strip()
+    sidebar_data = await page.evaluate('''() => {
+        const result = {};
 
-    # Hourly rate
-    rate_el = await page.query_selector('[data-test="hourly-rate"], .hourly-rate, [data-cy="rate"]')
-    if rate_el:
-        profile["hourly_rate"] = (await rate_el.text_content() or "").strip()
+        // Name: find heading with link to /freelancers/
+        const allHeadings = document.querySelectorAll('h1, h2, h3, h4');
+        for (const h of allHeadings) {
+            const link = h.querySelector('a[href*="/freelancers/"]');
+            if (link) {
+                result.name = link.textContent.trim();
+                result.profile_url = link.getAttribute('href');
+                // Title is the next sibling element after the heading
+                let next = h.nextElementSibling;
+                while (next) {
+                    const t = next.textContent.trim();
+                    if (t.length > 10 && !next.querySelector('a')) {
+                        result.title = t;
+                        break;
+                    }
+                    next = next.nextElementSibling;
+                }
+                break;
+            }
+        }
 
-    # Profile overview/bio
-    overview_el = await page.query_selector('[data-test="profile-overview"], .profile-overview, [data-cy="overview"]')
-    if overview_el:
-        profile["overview"] = (await overview_el.text_content() or "").strip()
+        // Fallback: name from nav Account Settings button
+        if (!result.name) {
+            const navEls = document.querySelectorAll('button span, button div');
+            for (const el of navEls) {
+                const t = el.textContent.trim();
+                // Look for "FirstName LastName" pattern (2+ words, each capitalized)
+                if (t.match(/^[A-Z][a-z]+\\s+[A-Z][a-z]+/) && t.length < 40) {
+                    result.name = t;
+                    break;
+                }
+            }
+        }
 
-    # Skills
-    skill_els = await page.query_selector_all('[data-test="skill"], .skill-badge, .air3-token')
-    profile["skills"] = []
-    for el in skill_els:
-        text = await el.text_content()
-        if text:
-            profile["skills"].append(text.strip())
+        // Profile completeness
+        const progressbar = document.querySelector('[role="progressbar"]');
+        if (progressbar) {
+            const val = progressbar.getAttribute('aria-valuenow');
+            if (val) result.profile_completeness = val + '%';
+        }
+        // Fallback: look for "100%" near "Complete"
+        if (!result.profile_completeness) {
+            const spans = document.querySelectorAll('span, div');
+            for (const s of spans) {
+                const t = s.textContent.trim();
+                if (t === '100%' && s.children.length === 0) {
+                    result.profile_completeness = t;
+                    break;
+                }
+            }
+        }
 
-    # Now get stats from a different page
-    await page.goto("https://www.upwork.com/nx/find-work/best-matches", wait_until="networkidle")
+        return result;
+    }''')
+    profile.update(sidebar_data or {})
 
-    # Try to get JSS from sidebar or header
-    jss_el = await page.query_selector('[data-test="jss"], .jss-score, [data-cy="jss"]')
-    if jss_el:
-        profile["job_success_score"] = (await jss_el.text_content() or "").strip()
+    # Now get stats from my-stats page
+    await page.goto("https://www.upwork.com/nx/my-stats/", wait_until="domcontentloaded")
 
-    # Availability badge
-    avail_el = await page.query_selector('[data-test="availability"], .availability-badge')
-    if avail_el:
-        profile["availability"] = (await avail_el.text_content() or "").strip()
+    stats_data = await page.evaluate('''() => {
+        const result = {};
+        const main = document.querySelector('main, [role="main"]') || document.body;
 
-    # Profile completeness
-    complete_el = await page.query_selector('[data-test="profile-completeness"], .profile-complete')
-    if complete_el:
-        profile["profile_completeness"] = (await complete_el.text_content() or "").strip()
+        // All leaf-ish text elements in main
+        const allEls = main.querySelectorAll('h2, h3, h4, span, div, p');
 
-    # Get connects balance
-    connects = await get_connects_balance()
-    profile["connects"] = connects
+        // 12-month earnings: heading then sibling with $ amount
+        const headings = main.querySelectorAll('h2, h3, h4');
+        for (const h of headings) {
+            const ht = h.textContent.trim();
+            if (ht.includes('12-month earnings')) {
+                // Search siblings and parent descendants
+                let parent = h.parentElement;
+                for (let i = 0; i < 3 && parent; i++) {
+                    const els = parent.querySelectorAll('span, div, p');
+                    for (const el of els) {
+                        const t = el.textContent.trim();
+                        if (t.match(/^\\$[\\d,.]+[KMB]?$/) && el.children.length === 0) {
+                            result.earnings_12_months = t;
+                            break;
+                        }
+                    }
+                    if (result.earnings_12_months) break;
+                    parent = parent.parentElement;
+                }
+            }
+            if (ht.includes('Job Success Score') && !result.job_success_score) {
+                // JSS percentage is a sibling element, may be several levels up
+                let parent = h.parentElement;
+                for (let i = 0; i < 4 && parent; i++) {
+                    const els = parent.querySelectorAll('span, div, p');
+                    for (const el of els) {
+                        const t = el.textContent.trim();
+                        if (t.match(/^\\d+%$/) && el.children.length === 0) {
+                            result.job_success_score = t;
+                            break;
+                        }
+                    }
+                    if (result.job_success_score) break;
+                    parent = parent.parentElement;
+                }
+            }
+            const connectsMatch = ht.match(/Connects:\\s*(\\d+)/);
+            if (connectsMatch) result.connects = parseInt(connectsMatch[1]);
+        }
+
+        // Badge
+        const badges = ['Expert-Vetted', 'Top Rated Plus', 'Top Rated', 'Rising Talent'];
+        for (const el of allEls) {
+            const t = el.textContent.trim();
+            if (badges.includes(t) && el.children.length <= 1) {
+                result.badge = t;
+                break;
+            }
+        }
+
+        return result;
+    }''')
+
+    if stats_data:
+        if stats_data.get("earnings_12_months"):
+            profile["earnings_12_months"] = stats_data["earnings_12_months"]
+        if stats_data.get("job_success_score"):
+            profile["job_success_score"] = stats_data["job_success_score"]
+        if stats_data.get("connects") is not None:
+            profile["connects"] = {"available": stats_data["connects"]}
+        if stats_data.get("badge"):
+            profile["badge"] = stats_data["badge"]
 
     return profile
 
@@ -80,40 +163,22 @@ async def get_connects_balance() -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    # Navigate to connects page
-    await page.goto("https://www.upwork.com/nx/plans/connects/balance", wait_until="networkidle")
-
     connects = {}
 
-    # Available connects
-    available_el = await page.query_selector('[data-test="connects-available"], .connects-balance, [data-cy="available-connects"]')
-    if available_el:
-        text = (await available_el.text_content() or "").strip()
-        # Extract number
-        import re
-        numbers = re.findall(r'\d+', text)
-        if numbers:
-            connects["available"] = int(numbers[0])
+    # Navigate to connects history page
+    await page.goto("https://www.upwork.com/nx/plans/connects/history/", wait_until="domcontentloaded")
 
-    # If we couldn't find it, try the header/sidebar on main page
-    if "available" not in connects:
-        await page.goto("https://www.upwork.com/nx/find-work/", wait_until="networkidle")
-        connects_el = await page.query_selector('[data-test="connects-count"], .connects-count')
-        if connects_el:
-            text = (await connects_el.text_content() or "").strip()
-            import re
-            numbers = re.findall(r'\d+', text)
-            if numbers:
-                connects["available"] = int(numbers[0])
-
-    # Try to get additional connects info
-    pending_el = await page.query_selector('[data-test="pending-connects"]')
-    if pending_el:
-        text = (await pending_el.text_content() or "").strip()
-        import re
-        numbers = re.findall(r'\d+', text)
-        if numbers:
-            connects["pending"] = int(numbers[0])
+    # Balance from heading "N Connects"
+    balance = await page.evaluate('''() => {
+        const headings = document.querySelectorAll('h1, h2, h3');
+        for (const h of headings) {
+            const match = h.textContent.match(/(\\d+)\\s*Connects/);
+            if (match) return parseInt(match[1]);
+        }
+        return null;
+    }''')
+    if balance is not None:
+        connects["available"] = balance
 
     return connects
 
@@ -127,29 +192,79 @@ async def get_profile_stats() -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    # Navigate to work diary or stats page
-    await page.goto("https://www.upwork.com/nx/wm/contracts", wait_until="networkidle")
+    await page.goto("https://www.upwork.com/nx/my-stats/", wait_until="domcontentloaded")
 
     stats = {}
 
-    # Total earnings
-    earnings_el = await page.query_selector('[data-test="total-earnings"], .earnings-total')
-    if earnings_el:
-        stats["total_earnings"] = (await earnings_el.text_content() or "").strip()
+    # Extract all stats via JS
+    data = await page.evaluate('''() => {
+        const result = {};
+        const main = document.querySelector('main, [role="main"]') || document.body;
+        const headings = main.querySelectorAll('h2, h3, h4');
 
-    # Active contracts count
-    active_el = await page.query_selector('[data-test="active-contracts"], .active-count')
-    if active_el:
-        stats["active_contracts"] = (await active_el.text_content() or "").strip()
+        for (const h of headings) {
+            const ht = h.textContent.trim();
 
-    # Total hours
-    hours_el = await page.query_selector('[data-test="total-hours"], .hours-total')
-    if hours_el:
-        stats["total_hours"] = (await hours_el.text_content() or "").strip()
+            // 12-month earnings
+            if (ht.includes('12-month earnings') && !result.earnings_12_months) {
+                let parent = h.parentElement;
+                for (let i = 0; i < 3 && parent; i++) {
+                    const els = parent.querySelectorAll('span, div, p');
+                    for (const el of els) {
+                        const t = el.textContent.trim();
+                        if (t.match(/^\\$[\\d,.]+[KMB]?$/) && el.children.length === 0) {
+                            result.earnings_12_months = t;
+                            break;
+                        }
+                    }
+                    if (result.earnings_12_months) break;
+                    parent = parent.parentElement;
+                }
+            }
 
-    # Jobs completed
-    jobs_el = await page.query_selector('[data-test="jobs-completed"], .jobs-count')
-    if jobs_el:
-        stats["jobs_completed"] = (await jobs_el.text_content() or "").strip()
+            // JSS
+            if (ht.includes('Job Success Score') && !result.job_success_score) {
+                let parent = h.parentElement;
+                for (let i = 0; i < 4 && parent; i++) {
+                    const els = parent.querySelectorAll('span, div, p');
+                    for (const el of els) {
+                        const t = el.textContent.trim();
+                        if (t.match(/^\\d+%$/) && el.children.length === 0) {
+                            result.job_success_score = t;
+                            break;
+                        }
+                    }
+                    if (result.job_success_score) break;
+                    parent = parent.parentElement;
+                }
+            }
 
+            // Profile views
+            const pvMatch = ht.match(/(\\d+)\\s*profile views/);
+            if (pvMatch) result.profile_views = parseInt(pvMatch[1]);
+
+            // Proposals sent
+            const psMatch = ht.match(/(\\d+)\\s*proposals sent/);
+            if (psMatch) result.proposals_sent = parseInt(psMatch[1]);
+
+            // Connects
+            const cMatch = ht.match(/Connects:\\s*(\\d+)/);
+            if (cMatch) result.connects = parseInt(cMatch[1]);
+        }
+
+        // Badge
+        const badges = ['Expert-Vetted', 'Top Rated Plus', 'Top Rated', 'Rising Talent'];
+        const allEls = main.querySelectorAll('span, div');
+        for (const el of allEls) {
+            const t = el.textContent.trim();
+            if (badges.includes(t) && el.children.length <= 1) {
+                result.badge = t;
+                break;
+            }
+        }
+
+        return result;
+    }''')
+
+    stats.update(data or {})
     return stats

@@ -10,6 +10,7 @@ MCP (Model Context Protocol) server for Upwork via browser automation. Enables C
 - **Proposals**: View, submit, and withdraw proposals
 - **Messages**: Read and send messages in Upwork inbox
 - **Contracts**: View active and past contracts, work diary entries
+- **Manual Time**: Add manual time entries to hourly contracts via browser automation
 
 ## How It Works
 
@@ -66,7 +67,7 @@ uv run upwork-mcp --logout
 
 ### With Claude Code (local development)
 
-Add to your MCP settings (`~/.config/claude-code/settings.json` or workspace settings):
+Add to your MCP settings (`~/.claude/settings.json` or workspace `.claude/settings.json`):
 
 ```json
 {
@@ -74,6 +75,21 @@ Add to your MCP settings (`~/.config/claude-code/settings.json` or workspace set
     "upwork": {
       "command": "uv",
       "args": ["--directory", "/path/to/upwork-mcp", "run", "upwork-mcp"]
+    }
+  }
+}
+```
+
+Or add to your project's `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "upwork": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["--directory", "/path/to/upwork-mcp", "run", "upwork-mcp"],
+      "env": {}
     }
   }
 }
@@ -99,6 +115,7 @@ Add to your MCP settings (`~/.config/claude-code/settings.json` or workspace set
 | `upwork_get_contracts` | Get your contracts |
 | `upwork_get_contract_details` | Get contract details |
 | `upwork_get_work_diary` | Get work diary entries |
+| `upwork_add_manual_time` | Add manual time to hourly contract |
 | `upwork_check_session` | Check if session is valid |
 | `upwork_close_session` | Close browser and cleanup |
 
@@ -126,6 +143,12 @@ Show my active proposals on Upwork
 
 ```
 Check my Upwork messages
+```
+
+### Add manual time to a contract
+
+```
+Log 2 hours on my active contract today from 2:00 PM to 4:00 PM, memo "backend API development"
 ```
 
 ## CLI Options

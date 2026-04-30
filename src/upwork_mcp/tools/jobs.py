@@ -10,6 +10,9 @@ from ..browser.client import get_browser
 class JobSearchParams(BaseModel):
     """Parameters for job search."""
     query: str = Field(description="Search keywords")
+    category: str | None = Field(default=None, description="Job category filter")
+    budget_min: int | None = Field(default=None, ge=0, description="Minimum budget in USD")
+    budget_max: int | None = Field(default=None, ge=0, description="Maximum budget in USD")
     experience_level: str | None = Field(
         default=None,
         description="Experience level: entry, intermediate, or expert"
@@ -18,7 +21,7 @@ class JobSearchParams(BaseModel):
         default=None,
         description="Job type: hourly or fixed"
     )
-    limit: int = Field(default=10, ge=1, le=50, description="Maximum number of results")
+    limit: int = Field(default=20, ge=1, le=50, description="Maximum number of results")
 
 
 class JobDetailsParams(BaseModel):
@@ -40,6 +43,15 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
 
     if params.job_type:
         query_params["t"] = "0" if params.job_type.lower() == "hourly" else "1"
+
+    if params.category:
+        query_params["category2_uid"] = params.category
+
+    if params.budget_min is not None:
+        query_params["amount_min"] = str(params.budget_min)
+
+    if params.budget_max is not None:
+        query_params["amount_max"] = str(params.budget_max)
 
     if params.experience_level:
         level_map = {"entry": "1", "intermediate": "2", "expert": "3"}

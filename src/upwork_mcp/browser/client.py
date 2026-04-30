@@ -3,12 +3,13 @@
 import asyncio
 import subprocess
 import os
+import time
 from pathlib import Path
 from typing import Any
 from patchright.async_api import async_playwright, Browser, BrowserContext, Page
 
 PROFILE_DIR = Path.home() / ".upwork-mcp" / "chrome-profile"
-CDP_PORT = 9222
+CDP_PORT = int(os.getenv("UPWORK_MCP_CDP_PORT", "19222"))
 
 # Real Chrome paths by platform
 CHROME_PATHS = [
@@ -63,7 +64,7 @@ def start_chrome_with_debug() -> bool:
     for _ in range(10):
         if is_chrome_running_with_debug():
             return True
-        asyncio.get_event_loop().run_until_complete(asyncio.sleep(0.5))
+        time.sleep(0.5)
 
     return is_chrome_running_with_debug()
 
@@ -99,7 +100,8 @@ class UpworkBrowser:
 
         # Connect via CDP
         self._browser = await self._playwright.chromium.connect_over_cdp(
-            f"http://127.0.0.1:{CDP_PORT}"
+            f"http://127.0.0.1:{CDP_PORT}",
+            timeout=self.timeout,
         )
 
         contexts = self._browser.contexts

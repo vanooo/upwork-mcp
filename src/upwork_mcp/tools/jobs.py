@@ -7,6 +7,52 @@ from pydantic import BaseModel, Field
 from ..browser.client import get_browser
 
 
+# UI tooltip / control labels that the skill selector accidentally captures.
+_SKILL_NOISE_LOWER = {
+    "skip skills",
+    "previous skills. update list",
+    "next skills. update list",
+    "close the tooltip",
+    "more skills",
+    "more",
+    "less",
+    "show more",
+    "show less",
+}
+
+
+def _clean_skill(text: str) -> str | None:
+    """Normalise a skill label and reject UI noise.
+
+    Returns the cleaned label, or None if it should be dropped.
+    """
+    if not text:
+        return None
+    label = text.strip()
+    if not label:
+        return None
+    lower = label.lower()
+    if lower in _SKILL_NOISE_LOWER:
+        return None
+    if lower.startswith("skip "):
+        return None
+    if "tooltip" in lower:
+        return None
+    if len(label) < 2 or len(label) > 60:
+        return None
+    return label
+
+
+def _dedupe_preserve_order(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
 class JobSearchParams(BaseModel):
     """Parameters for job search."""
     query: str = Field(description="Search keywords")
@@ -37,8 +83,10 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
     browser = get_browser()
     page = await browser.get_page()
 
-    # Build search URL
-    base_url = "https://www.upwork.com/nx/find-work/best-matches"
+    # Use the real job search endpoint. /nx/find-work/best-matches ignores `q`
+    # and falls back to personalised best matches, which made every query
+    # return identical results.
+    base_url = "https://www.upwork.com/nx/search/jobs"
     query_params = {"q": params.query}
 
     if params.job_type:
@@ -104,13 +152,15 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
                 if "budget" in job:
                     break
 
-            # Get skills
+            # Get skills, filtered to drop tooltip/control labels.
             skill_els = await section.query_selector_all("button, [class*='skill'], [class*='token']")
-            skills = []
-            for el in skill_els[:8]:
+            raw_skills: list[str] = []
+            for el in skill_els[:16]:
                 text = await el.text_content()
-                if text and len(text.strip()) > 1 and len(text.strip()) < 30:
-                    skills.append(text.strip())
+                cleaned = _clean_skill(text or "")
+                if cleaned:
+                    raw_skills.append(cleaned)
+            skills = _dedupe_preserve_order(raw_skills)[:8]
             if skills:
                 job["skills"] = skills
 
@@ -184,15 +234,17 @@ async def get_job_details(params: JobDetailsParams) -> dict:
             if "month" in text.lower() and not job.get("project_length"):
                 job["project_length"] = text
 
-    # Skills
+    # Skills, filtered to drop tooltip/control labels.
     skill_els = await page.query_selector_all("[class*='skill'], [class*='token'], button")
-    skills = []
-    for el in skill_els[:15]:
+    raw_skills: list[str] = []
+    for el in skill_els[:30]:
         text = await el.text_content()
-        if text and 2 < len(text.strip()) < 30:
-            skills.append(text.strip())
+        cleaned = _clean_skill(text or "")
+        if cleaned:
+            raw_skills.append(cleaned)
+    skills = _dedupe_preserve_order(raw_skills)[:10]
     if skills:
-        job["skills"] = list(set(skills))[:10]
+        job["skills"] = skills
 
     # Client info
     client = {}

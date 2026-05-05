@@ -26,6 +26,16 @@ async def get_messages(params: MessagesParams) -> list[dict]:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
+    # If a specific room is requested, route through the conversation
+    # endpoint and emit a single-conversation list for shape parity.
+    # Previously `params.room_id` was silently dropped, causing every call
+    # to return the global inbox regardless of the selector.
+    if params.room_id:
+        conv = await get_conversation_messages(params.room_id, params.limit)
+        if not conv:
+            return []
+        return [conv]
+
     # Navigate to messages
     url = "https://www.upwork.com/nx/messages"
     if params.unread_only:

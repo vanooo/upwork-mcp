@@ -8,8 +8,26 @@ from pydantic import Field
 
 from .browser.client import get_browser, close_browser, UpworkBrowser
 from .browser.auth import login_interactive, check_session, logout
-from .tools.jobs import JobSearchParams, JobDetailsParams, search_jobs, get_job_details
-from .tools.profile import get_my_profile, get_connects_balance, get_profile_stats
+from .tools.jobs import (
+    JobSearchParams,
+    JobDetailsParams,
+    search_jobs,
+    get_job_details,
+    save_search,
+    list_saved_searches,
+)
+from .tools.profile import (
+    get_my_profile,
+    get_connects_balance,
+    get_profile_stats,
+    update_profile_overview,
+    update_profile_title,
+    update_profile_skills,
+    update_hourly_rate,
+    add_portfolio_item,
+    list_specialty_profiles,
+    update_specialty_profile,
+)
 from .tools.proposals import (
     ProposalsParams,
     SubmitProposalParams,
@@ -31,6 +49,11 @@ from .tools.contracts import (
     get_contracts,
     get_contract_details,
     get_work_diary,
+)
+from .tools.invitations import (
+    DeclineInvitationParams,
+    decline_invitation,
+    get_invitations,
 )
 
 # Initialize FastMCP server
@@ -86,6 +109,76 @@ async def upwork_get_job_details(
     return await get_job_details(params)
 
 
+@mcp.tool()
+async def upwork_save_search(
+    query_params: Annotated[
+        dict,
+        Field(
+            description=(
+                "Search dict mirroring JobSearchParams: {query, category, budget_min,"
+                " budget_max, experience_level, job_type}"
+            ),
+        ),
+    ],
+    name: Annotated[str, Field(description="Human-readable name for the saved search")],
+    confirm_send: Annotated[
+        bool,
+        Field(description="Must be True to actually save; False returns a dry-run preview"),
+    ] = False,
+) -> dict:
+    """Persist a saved search/alert under the freelancer account.
+
+    Returns a preview when confirm_send=False; saves and returns status when True.
+    """
+    return await save_search(query_params, name, confirm_send)
+
+
+@mcp.tool()
+async def upwork_list_saved_searches() -> list[dict]:
+    """List the freelancer's saved searches.
+
+    Read-only.
+    """
+    return await list_saved_searches()
+
+
+# ============================================================================
+# Invitations
+# ============================================================================
+
+
+@mcp.tool()
+async def upwork_get_invitations(
+    limit: Annotated[int, Field(description="Maximum invitations", ge=1, le=100)] = 20,
+) -> list[dict]:
+    """List interview/job invitations from clients.
+
+    Read-only.
+    """
+    return await get_invitations(limit=limit)
+
+
+@mcp.tool()
+async def upwork_decline_invitation(
+    invitation_id: Annotated[
+        str, Field(description="Invitation id from upwork_get_invitations")
+    ],
+    reason: Annotated[str, Field(description="Plain-text reason shown to the client")],
+    confirm_send: Annotated[
+        bool,
+        Field(description="Must be True to actually decline; False returns a dry-run preview"),
+    ] = False,
+) -> dict:
+    """Decline a single invitation with a stated reason.
+
+    Returns a preview when confirm_send=False; declines and returns status when True.
+    """
+    params = DeclineInvitationParams(
+        invitation_id=invitation_id, reason=reason, confirm_send=confirm_send
+    )
+    return await decline_invitation(params)
+
+
 # ============================================================================
 # Profile Tools
 # ============================================================================
@@ -117,6 +210,124 @@ async def upwork_get_profile_stats() -> dict:
     Returns stats like total earnings, hours worked, jobs completed.
     """
     return await get_profile_stats()
+
+
+# ============================================================================
+# Profile write tools (each requires confirm_send=True for the actual write)
+# ============================================================================
+
+
+@mcp.tool()
+async def upwork_update_profile_overview(
+    text: Annotated[str, Field(description="Full overview body to install")],
+    confirm_send: Annotated[
+        bool,
+        Field(description="Must be True to actually save; False returns a dry-run preview"),
+    ] = False,
+) -> dict:
+    """Replace the freelancer profile overview text.
+
+    Returns a preview when confirm_send=False; saves and returns status when True.
+    """
+    return await update_profile_overview(text, confirm_send)
+
+
+@mcp.tool()
+async def upwork_update_profile_title(
+    text: Annotated[str, Field(description="New one-line profile title")],
+    confirm_send: Annotated[
+        bool,
+        Field(description="Must be True to actually save; False returns a dry-run preview"),
+    ] = False,
+) -> dict:
+    """Replace the freelancer profile title (headline).
+
+    Returns a preview when confirm_send=False; saves and returns status when True.
+    """
+    return await update_profile_title(text, confirm_send)
+
+
+@mcp.tool()
+async def upwork_update_profile_skills(
+    skills_list: Annotated[
+        list[str], Field(description="Full target list of skill labels (replaces existing chips)")
+    ],
+    confirm_send: Annotated[
+        bool,
+        Field(description="Must be True to actually save; False returns a dry-run preview"),
+    ] = False,
+) -> dict:
+    """Replace the freelancer profile skill tags.
+
+    Returns a preview when confirm_send=False; saves and returns status when True.
+    """
+    return await update_profile_skills(skills_list, confirm_send)
+
+
+@mcp.tool()
+async def upwork_update_hourly_rate(
+    rate: Annotated[float, Field(description="Hourly rate in USD; non-negative", ge=0)],
+    confirm_send: Annotated[
+        bool,
+        Field(description="Must be True to actually save; False returns a dry-run preview"),
+    ] = False,
+) -> dict:
+    """Update the published hourly rate (USD).
+
+    Returns a preview when confirm_send=False; saves and returns status when True.
+    """
+    return await update_hourly_rate(rate, confirm_send)
+
+
+@mcp.tool()
+async def upwork_add_portfolio_item(
+    title: Annotated[str, Field(description="Portfolio item title")],
+    url: Annotated[str, Field(description="Public-facing project URL (http or https)")],
+    description: Annotated[str, Field(description="Plain-text description")] = "",
+    confirm_send: Annotated[
+        bool,
+        Field(description="Must be True to actually save; False returns a dry-run preview"),
+    ] = False,
+) -> dict:
+    """Add a portfolio entry to the freelancer profile.
+
+    Returns a preview when confirm_send=False; saves and returns status when True.
+    """
+    return await add_portfolio_item(title, url, description, confirm_send)
+
+
+@mcp.tool()
+async def upwork_list_specialty_profiles() -> list[dict]:
+    """List the freelancer's specialty (sub) profiles.
+
+    Read-only. Returns one entry per specialty card with id and title.
+    """
+    return await list_specialty_profiles()
+
+
+@mcp.tool()
+async def upwork_update_specialty_profile(
+    specialty_id: Annotated[
+        str, Field(description="Specialty card id from upwork_list_specialty_profiles")
+    ],
+    fields: Annotated[
+        dict,
+        Field(
+            description=(
+                "Mapping of {title|overview|rate|skills} to new values; only provided keys are written"
+            ),
+        ),
+    ],
+    confirm_send: Annotated[
+        bool,
+        Field(description="Must be True to actually save; False returns a dry-run preview"),
+    ] = False,
+) -> dict:
+    """Apply field-level edits to one specialty profile.
+
+    Returns a preview when confirm_send=False; saves and returns status when True.
+    """
+    return await update_specialty_profile(specialty_id, fields, confirm_send)
 
 
 # ============================================================================

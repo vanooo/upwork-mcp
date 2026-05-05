@@ -1,5 +1,7 @@
 """Proposal tools for Upwork MCP."""
 
+import re
+
 from pydantic import BaseModel, Field
 from ..browser.client import get_browser
 
@@ -65,53 +67,73 @@ async def get_proposals(params: ProposalsParams) -> list[dict]:
     return proposals
 
 
+async def _resolve_proposal_url(el, title_el) -> str:
+    """Return the canonical proposal URL by checking the title element first,
+    then falling back to the closest enclosing anchor.
+    """
+    if title_el:
+        href = await title_el.get_attribute("href")
+        if href:
+            return href if href.startswith("http") else f"https://www.upwork.com{href}"
+
+    anchor = await el.query_selector(
+        'a[href*="/jobs/"], a[href*="/proposals/"], a[href*="/nx/proposals/"]'
+    )
+    if anchor:
+        href = await anchor.get_attribute("href")
+        if href:
+            return href if href.startswith("http") else f"https://www.upwork.com{href}"
+    return ""
+
+
+_PROPOSAL_TEXT_FIELDS: tuple[tuple[str, str], ...] = (
+    ("status", '[data-test="proposal-status"], .status-badge, .proposal-status'),
+    ("bid", '[data-test="bid-amount"], .bid, .rate'),
+    ("submitted", '[data-test="submitted-date"], .date, time'),
+    ("interview_status", '[data-test="interview-status"], .interview'),
+)
+
+
+_CONNECTS_NUMBER_RE = re.compile(r"\d+")
+
+
+async def _populate_text_fields(el, proposal: dict) -> None:
+    for key, selector in _PROPOSAL_TEXT_FIELDS:
+        node = await el.query_selector(selector)
+        if node:
+            proposal[key] = (await node.text_content() or "").strip()
+
+
+async def _populate_connects(el, proposal: dict) -> None:
+    node = await el.query_selector('[data-test="connects-used"], .connects')
+    if not node:
+        return
+    text = (await node.text_content() or "").strip()
+    numbers = _CONNECTS_NUMBER_RE.findall(text)
+    if numbers:
+        proposal["connects_used"] = int(numbers[0])
+
+
 async def _extract_proposal(el) -> dict | None:
     """Extract proposal data from element."""
-    proposal = {}
+    proposal: dict = {}
 
-    # Job title
     title_el = await el.query_selector('[data-test="job-title"], .job-title, a h3, h4')
     if title_el:
         proposal["job_title"] = (await title_el.text_content() or "").strip()
-        href = await title_el.get_attribute("href")
-        if href:
-            proposal["job_url"] = href if href.startswith("http") else f"https://www.upwork.com{href}"
+    job_url = await _resolve_proposal_url(el, title_el)
+    if job_url:
+        proposal["job_url"] = job_url
 
     if not proposal.get("job_title"):
         return None
 
-    # Status
-    status_el = await el.query_selector('[data-test="proposal-status"], .status-badge, .proposal-status')
-    if status_el:
-        proposal["status"] = (await status_el.text_content() or "").strip()
+    await _populate_text_fields(el, proposal)
 
-    # Bid/rate
-    bid_el = await el.query_selector('[data-test="bid-amount"], .bid, .rate')
-    if bid_el:
-        proposal["bid"] = (await bid_el.text_content() or "").strip()
-
-    # Submitted date
-    date_el = await el.query_selector('[data-test="submitted-date"], .date, time')
-    if date_el:
-        proposal["submitted"] = (await date_el.text_content() or "").strip()
-
-    # Client viewed
     viewed_el = await el.query_selector('[data-test="client-viewed"], .viewed')
     proposal["client_viewed"] = viewed_el is not None
 
-    # Interview status
-    interview_el = await el.query_selector('[data-test="interview-status"], .interview')
-    if interview_el:
-        proposal["interview_status"] = (await interview_el.text_content() or "").strip()
-
-    # Connects used
-    connects_el = await el.query_selector('[data-test="connects-used"], .connects')
-    if connects_el:
-        text = (await connects_el.text_content() or "").strip()
-        import re
-        numbers = re.findall(r'\d+', text)
-        if numbers:
-            proposal["connects_used"] = int(numbers[0])
+    await _populate_connects(el, proposal)
 
     return proposal
 

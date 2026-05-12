@@ -1,71 +1,210 @@
 """Profile and connects tools for Upwork MCP."""
 
+import json
+import re
+from typing import Any
+
 from ..browser.client import get_browser
+
+
+# Profile pages we try in order. The settings/edit page returns h1 "Settings"
+# and is the source of the long-standing 'name: Settings' bug.
+_PROFILE_URLS = [
+    "https://www.upwork.com/freelancers/profile/edit",
+    "https://www.upwork.com/nx/profile/main",
+    "https://www.upwork.com/nx/profile",
+    "https://www.upwork.com/freelancers/me",
+    "https://www.upwork.com/freelancers/settings/profile",
+]
+
+
+def _looks_like_settings_page(name: str | None, title: str | None) -> bool:
+    """Detect the false-positive case where the scraper landed on an edit page."""
+    for value in (name, title):
+        if value and value.strip().lower() in {"settings", "profile"}:
+            return True
+    return False
+
+
+async def _read_next_data(page: Any) -> dict | None:
+    """Read window.__NEXT_DATA__ JSON if present.
+
+    Upwork uses Next.js so most data-rich pages embed a `__NEXT_DATA__`
+    script tag. This is far more reliable than DOM selectors.
+    """
+    try:
+        raw = await page.evaluate(
+            "() => { const el = document.getElementById('__NEXT_DATA__');"
+            " return el ? el.textContent : null; }"
+        )
+    except Exception:
+        return None
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        return None
+
+
+def _extract_profile_from_next_data(data: dict) -> dict:
+    """Best-effort extraction of profile fields from a Next.js page payload."""
+    page_props = (
+        data.get("props", {}).get("pageProps", {})
+        if isinstance(data, dict)
+        else {}
+    )
+
+    candidates: list[dict] = []
+    for key in ("freelancer", "profile", "userProfile", "user", "viewer"):
+        value = page_props.get(key)
+        if isinstance(value, dict):
+            candidates.append(value)
+
+    profile: dict[str, Any] = {}
+    for source in candidates:
+        # Name
+        name = source.get("name") or " ".join(
+            part for part in (source.get("firstName"), source.get("lastName")) if part
+        )
+        if name and not profile.get("name"):
+            profile["name"] = name.strip()
+
+        for key, target in (
+            ("title", "title"),
+            ("description", "overview"),
+            ("overview", "overview"),
+            ("jobTitle", "title"),
+        ):
+            value = source.get(key)
+            if isinstance(value, str) and value.strip() and not profile.get(target):
+                profile[target] = value.strip()
+
+        rate = source.get("hourlyRate") or source.get("hourly_rate")
+        if isinstance(rate, dict):
+            amount = rate.get("amount") or rate.get("value")
+            currency = rate.get("currency") or rate.get("currencyCode") or "USD"
+            if amount and not profile.get("hourly_rate"):
+                profile["hourly_rate"] = f"{amount} {currency}"
+        elif isinstance(rate, (int, float, str)) and not profile.get("hourly_rate"):
+            profile["hourly_rate"] = str(rate)
+
+        skills = source.get("skills") or source.get("skillTags")
+        if isinstance(skills, list) and not profile.get("skills"):
+            cleaned: list[str] = []
+            for item in skills:
+                if isinstance(item, str):
+                    cleaned.append(item.strip())
+                elif isinstance(item, dict):
+                    label = item.get("name") or item.get("preferredLabel")
+                    if isinstance(label, str):
+                        cleaned.append(label.strip())
+            cleaned = [s for s in cleaned if s]
+            if cleaned:
+                profile["skills"] = cleaned
+
+        jss = source.get("jobSuccessScore") or source.get("jss")
+        if jss is not None and not profile.get("job_success_score"):
+            profile["job_success_score"] = (
+                f"{jss}%" if isinstance(jss, (int, float)) else str(jss)
+            )
+
+    return profile
 
 
 async def get_my_profile() -> dict:
     """Get your Upwork freelancer profile information.
 
     Returns profile data including name, title, hourly rate, JSS score,
-    availability status, and skill tags.
+    availability status, and skill tags. Tries `window.__NEXT_DATA__`
+    first because it is more reliable than CSS selectors.
     """
     browser = get_browser()
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    await page.goto("https://www.upwork.com/freelancers/settings/profile", wait_until="networkidle")
+    profile: dict[str, Any] = {}
+    last_url = ""
 
-    profile = {}
+    for url in _PROFILE_URLS:
+        try:
+            await page.goto(url, wait_until="networkidle")
+        except Exception:
+            continue
+        last_url = page.url
 
-    # Name
-    name_el = await page.query_selector('[data-test="profile-name"], h1, .profile-name')
-    if name_el:
-        profile["name"] = (await name_el.text_content() or "").strip()
+        next_data = await _read_next_data(page)
+        if next_data:
+            extracted = _extract_profile_from_next_data(next_data)
+            if extracted.get("name") and not _looks_like_settings_page(
+                extracted.get("name"), extracted.get("title")
+            ):
+                profile.update(extracted)
+                break
 
-    # Professional title
-    title_el = await page.query_selector('[data-test="profile-title"], .profile-title, [data-cy="title"]')
-    if title_el:
-        profile["title"] = (await title_el.text_content() or "").strip()
+        # DOM fallback. Skip h1 as a name source: it fires "Settings" on the
+        # edit page and is the original cause of the bad scrape.
+        name_el = await page.query_selector('[data-test="profile-name"], .profile-name')
+        if name_el:
+            text = (await name_el.text_content() or "").strip()
+            if text and not _looks_like_settings_page(text, None):
+                profile["name"] = text
 
-    # Hourly rate
-    rate_el = await page.query_selector('[data-test="hourly-rate"], .hourly-rate, [data-cy="rate"]')
-    if rate_el:
-        profile["hourly_rate"] = (await rate_el.text_content() or "").strip()
+        title_el = await page.query_selector(
+            '[data-test="profile-title"], .profile-title, [data-cy="title"]'
+        )
+        if title_el and not profile.get("title"):
+            text = (await title_el.text_content() or "").strip()
+            if text and not _looks_like_settings_page(None, text):
+                profile["title"] = text
 
-    # Profile overview/bio
-    overview_el = await page.query_selector('[data-test="profile-overview"], .profile-overview, [data-cy="overview"]')
-    if overview_el:
-        profile["overview"] = (await overview_el.text_content() or "").strip()
+        rate_el = await page.query_selector(
+            '[data-test="hourly-rate"], .hourly-rate, [data-cy="rate"]'
+        )
+        if rate_el and not profile.get("hourly_rate"):
+            profile["hourly_rate"] = (await rate_el.text_content() or "").strip()
 
-    # Skills
-    skill_els = await page.query_selector_all('[data-test="skill"], .skill-badge, .air3-token')
-    profile["skills"] = []
-    for el in skill_els:
-        text = await el.text_content()
-        if text:
-            profile["skills"].append(text.strip())
+        overview_el = await page.query_selector(
+            '[data-test="profile-overview"], .profile-overview, [data-cy="overview"]'
+        )
+        if overview_el and not profile.get("overview"):
+            profile["overview"] = (await overview_el.text_content() or "").strip()
 
-    # Now get stats from a different page
-    await page.goto("https://www.upwork.com/nx/find-work/best-matches", wait_until="networkidle")
+        skill_els = await page.query_selector_all(
+            '[data-test="skill"], .skill-badge, .air3-token'
+        )
+        if skill_els and not profile.get("skills"):
+            collected: list[str] = []
+            for el in skill_els:
+                text = (await el.text_content() or "").strip()
+                if text and text.lower() not in {"settings", "profile"}:
+                    collected.append(text)
+            if collected:
+                profile["skills"] = collected
 
-    # Try to get JSS from sidebar or header
-    jss_el = await page.query_selector('[data-test="jss"], .jss-score, [data-cy="jss"]')
-    if jss_el:
-        profile["job_success_score"] = (await jss_el.text_content() or "").strip()
+        if profile.get("name") or profile.get("overview") or profile.get("skills"):
+            break
 
-    # Availability badge
-    avail_el = await page.query_selector('[data-test="availability"], .availability-badge')
-    if avail_el:
-        profile["availability"] = (await avail_el.text_content() or "").strip()
+    if not profile.get("name") or _looks_like_settings_page(
+        profile.get("name"), profile.get("title")
+    ):
+        return {
+            "error": "profile_scrape_unavailable",
+            "message": (
+                "Upwork did not return a freelancer profile via known URLs. "
+                "Use the resume-aligned profile draft instead of trusting this scrape."
+            ),
+            "last_url": last_url,
+        }
 
-    # Profile completeness
-    complete_el = await page.query_selector('[data-test="profile-completeness"], .profile-complete')
-    if complete_el:
-        profile["profile_completeness"] = (await complete_el.text_content() or "").strip()
+    profile["last_url"] = last_url
 
-    # Get connects balance
-    connects = await get_connects_balance()
-    profile["connects"] = connects
+    try:
+        connects = await get_connects_balance()
+        if connects:
+            profile["connects"] = connects
+    except Exception:
+        pass
 
     return profile
 
@@ -86,23 +225,24 @@ async def get_connects_balance() -> dict:
     connects = {}
 
     # Available connects
-    available_el = await page.query_selector('[data-test="connects-available"], .connects-balance, [data-cy="available-connects"]')
+    available_el = await page.query_selector(
+        '[data-test="connects-available"], .connects-balance, [data-cy="available-connects"]'
+    )
     if available_el:
         text = (await available_el.text_content() or "").strip()
-        # Extract number
-        import re
-        numbers = re.findall(r'\d+', text)
+        numbers = re.findall(r"\d+", text)
         if numbers:
             connects["available"] = int(numbers[0])
 
     # If we couldn't find it, try the header/sidebar on main page
     if "available" not in connects:
         await page.goto("https://www.upwork.com/nx/find-work/", wait_until="networkidle")
-        connects_el = await page.query_selector('[data-test="connects-count"], .connects-count')
+        connects_el = await page.query_selector(
+            '[data-test="connects-count"], .connects-count'
+        )
         if connects_el:
             text = (await connects_el.text_content() or "").strip()
-            import re
-            numbers = re.findall(r'\d+', text)
+            numbers = re.findall(r"\d+", text)
             if numbers:
                 connects["available"] = int(numbers[0])
 
@@ -110,8 +250,7 @@ async def get_connects_balance() -> dict:
     pending_el = await page.query_selector('[data-test="pending-connects"]')
     if pending_el:
         text = (await pending_el.text_content() or "").strip()
-        import re
-        numbers = re.findall(r'\d+', text)
+        numbers = re.findall(r"\d+", text)
         if numbers:
             connects["pending"] = int(numbers[0])
 

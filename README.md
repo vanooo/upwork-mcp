@@ -45,7 +45,7 @@ uv run upwork-mcp --login
 ```
 
 This will:
-1. Start Chrome with `--remote-debugging-port=9222`
+1. Start Chrome with `--remote-debugging-port=19222`
 2. Navigate to Upwork login page
 3. Wait for you to complete login (click Cloudflare checkbox, enter credentials)
 4. Save session to `~/.upwork-mcp/chrome-profile/`
@@ -178,7 +178,7 @@ uv run python scripts/test_all.py
 
 ## Session Storage
 
-Session data is stored in `~/.upwork-mcp/profile/`. This includes browser cookies and local storage that persist your Upwork login.
+Session data is stored in `~/.upwork-mcp/chrome-profile/`. This includes browser cookies and local storage that persist your Upwork login. The default CDP port is `19222` to avoid collisions with other Chrome debugging sessions on `9222`; override it with `UPWORK_MCP_CDP_PORT` if needed.
 
 ## Troubleshooting
 

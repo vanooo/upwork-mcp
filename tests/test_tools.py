@@ -4,6 +4,82 @@ import pytest
 from pydantic import ValidationError
 
 
+def test_clean_skill_drops_ui_noise():
+    from upwork_mcp.tools.jobs import _clean_skill
+
+    assert _clean_skill("Skip skills") is None
+    assert _clean_skill("Previous skills. Update list") is None
+    assert _clean_skill("Close the tooltip") is None
+    assert _clean_skill("Show more") is None
+    assert _clean_skill("Show less") is None
+    assert _clean_skill("") is None
+    assert _clean_skill("a") is None
+    assert _clean_skill("X" * 80) is None
+
+
+def test_clean_skill_keeps_real_skills():
+    from upwork_mcp.tools.jobs import _clean_skill
+
+    assert _clean_skill("Golang") == "Golang"
+    assert _clean_skill("  Python  ") == "Python"
+    assert _clean_skill("Model Context Protocol") == "Model Context Protocol"
+
+
+def test_dedupe_preserve_order():
+    from upwork_mcp.tools.jobs import _dedupe_preserve_order
+
+    out = _dedupe_preserve_order(["Go", "Python", "Go", "AWS"])
+    assert out == ["Go", "Python", "AWS"]
+
+
+def test_looks_like_settings_page():
+    from upwork_mcp.tools.profile import _looks_like_settings_page
+
+    assert _looks_like_settings_page("Settings", None) is True
+    assert _looks_like_settings_page("settings", None) is True
+    assert _looks_like_settings_page(None, "Profile") is True
+    assert _looks_like_settings_page("Jason Lian", "Senior Backend Engineer") is False
+    assert _looks_like_settings_page(None, None) is False
+
+
+def test_extract_profile_from_next_data_basic():
+    from upwork_mcp.tools.profile import _extract_profile_from_next_data
+
+    payload = {
+        "props": {
+            "pageProps": {
+                "freelancer": {
+                    "firstName": "Jason",
+                    "lastName": "Lian",
+                    "title": "Senior Backend Engineer",
+                    "description": "Go and Python distributed systems.",
+                    "hourlyRate": {"amount": 95, "currency": "USD"},
+                    "skills": [
+                        "Go",
+                        {"name": "Python"},
+                        {"preferredLabel": "PostgreSQL"},
+                    ],
+                    "jobSuccessScore": 100,
+                }
+            }
+        }
+    }
+    extracted = _extract_profile_from_next_data(payload)
+    assert extracted["name"] == "Jason Lian"
+    assert extracted["title"] == "Senior Backend Engineer"
+    assert extracted["overview"].startswith("Go and Python")
+    assert extracted["hourly_rate"] == "95 USD"
+    assert extracted["skills"] == ["Go", "Python", "PostgreSQL"]
+    assert extracted["job_success_score"] == "100%"
+
+
+def test_extract_profile_from_next_data_handles_missing_keys():
+    from upwork_mcp.tools.profile import _extract_profile_from_next_data
+
+    assert _extract_profile_from_next_data({}) == {}
+    assert _extract_profile_from_next_data({"props": {"pageProps": {}}}) == {}
+
+
 def test_job_search_params_validation():
     """Test JobSearchParams validation."""
     from upwork_mcp.tools.jobs import JobSearchParams

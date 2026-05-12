@@ -1,0 +1,60 @@
+# upwork-mcp
+
+> MCP (Model Context Protocol) server for Upwork via browser automation.
+> Enables Claude Code, Cursor, and other MCP clients to search jobs, manage
+> proposals, messages, and contracts on Upwork through Chrome DevTools Protocol.
+
+## Overview
+
+- Name: upwork-mcp
+- Purpose: MCP server for Upwork freelance platform; provides 18 tools for job search, proposal management, messaging, contract viewing, and profile stats via CDP browser automation against a real Chrome session.
+- Language(s): Python
+- License: Apache-2.0
+- Authoritative README: <https://github.com/nfsarch33/upwork-mcp#readme>
+- Source of truth branch: `main`
+
+## Quick Start
+
+- Install:
+  ```
+  cd upwork-mcp
+  uv sync
+  ```
+- First-time login: `uv run upwork-mcp --login`
+- Check session: `uv run upwork-mcp --check`
+- MCP client config:
+  ```json
+  {
+    "mcpServers": {
+      "upwork": {
+        "command": "uv",
+        "args": ["--directory", "/path/to/upwork-mcp", "run", "upwork-mcp"]
+      }
+    }
+  }
+  ```
+- Minimum runtime prerequisites: Python 3.12+, uv, Google Chrome
+
+## Key Concepts
+
+- 18 tools: `upwork_search_jobs`, `upwork_get_job_details`, `upwork_get_my_profile`, `upwork_get_connects_balance`, `upwork_get_profile_stats`, `upwork_get_proposals`, `upwork_get_proposal_details`, `upwork_submit_proposal`, `upwork_withdraw_proposal`, `upwork_get_messages`, `upwork_get_conversation`, `upwork_send_message`, `upwork_get_unread_count`, `upwork_get_contracts`, `upwork_get_contract_details`, `upwork_get_work_diary`, `upwork_check_session`, `upwork_close_session`
+- Chrome DevTools Protocol (CDP) for browser automation; bypasses Cloudflare detection
+- Session persistence in `~/.upwork-mcp/profile/`
+- Transport: stdio (default)
+
+## Runnable Examples
+
+- Search jobs: ask "Search for Python developer jobs on Upwork with budget over $1000"
+- Check proposals: ask "Show my active proposals on Upwork"
+- Run tests: `uv run python scripts/test_all.py`
+
+## Operational Notes
+
+- Issue tracker: <https://github.com/nfsarch33/upwork-mcp/issues>
+- Re-authenticate on session expiry: `uv run upwork-mcp --login`
+- CAPTCHA/Cloudflare: use `--no-headless` to solve manually
+
+---
+
+*This file follows the emerging `llms.txt` convention adopted by cloudwego/eino,
+Anthropic tooling, and others.*

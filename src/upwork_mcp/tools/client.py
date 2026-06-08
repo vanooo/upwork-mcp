@@ -29,27 +29,25 @@ async def list_my_jobs(_params: ListMyJobsParams | None = None) -> list[dict]:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    url = "https://www.upwork.com/nx/jobs/"
-    await page.goto(url, wait_until="networkidle")
-    await asyncio.sleep(3)
+    url = "https://www.upwork.com/nx/wm/all-jobs/?statuses=open,drafts"
+    await page.goto(url, wait_until="domcontentloaded")
+    await asyncio.sleep(5)
 
     jobs = []
 
-    # Wait for job tiles to appear
+    # Wait for job items to appear
     try:
         await page.wait_for_selector(
-            '[data-test="job-tile"], .job-tile, .job-row, article, section',
-            timeout=10000,
+            '.air3-card-section.qa-wm-opening-item',
+            timeout=15000,
         )
     except Exception:
         pass
 
-    # Try data-test tiles first, then fall back to article/section elements
-    job_els = await page.query_selector_all(
-        '[data-test="job-tile"], [data-test="JobTile"], .job-tile, .job-row'
-    )
+    # Select job cards
+    job_els = await page.query_selector_all('.air3-card-section.qa-wm-opening-item')
     if not job_els:
-        job_els = await page.query_selector_all("article, section")
+        job_els = await page.query_selector_all('[class*="opening-item"], [class*="openings-tile"]')
 
     for el in job_els:
         try:
@@ -66,11 +64,9 @@ async def _extract_posted_job(el) -> dict | None:
     """Extract a single posted-job card into a dict."""
     job: dict = {}
 
-    # Title + URL — look for a heading link first
+    # Title + URL — find the heading link with applicants URL
     try:
-        title_el = await el.query_selector(
-            '[data-test="job-title"] a, [data-test="JobTitle"] a, h2 a, h3 a, h4 a, a[href*="/jobs/"]'
-        )
+        title_el = await el.query_selector('.openings-title-link, .qa-wm-opening-title-link-desktop')
         if title_el:
             job["title"] = (await title_el.text_content() or "").strip()
             href = await title_el.get_attribute("href")
@@ -79,10 +75,9 @@ async def _extract_posted_job(el) -> dict | None:
     except Exception:
         pass
 
-    # Fall back: plain heading text (no link)
     if not job.get("title"):
         try:
-            heading_el = await el.query_selector("h2, h3, h4, [data-test='job-title'], [data-test='JobTitle']")
+            heading_el = await el.query_selector("h2, h3, h4, [class*='openings-title']")
             if heading_el:
                 job["title"] = (await heading_el.text_content() or "").strip()
         except Exception:
@@ -91,78 +86,62 @@ async def _extract_posted_job(el) -> dict | None:
     if not job.get("title"):
         return None
 
-    # Job ID — from URL or data attribute
+    # Job ID — from URL (e.g. /ab/applicants/{jobId}/applicants)
     try:
         url = job.get("url", "")
         import re
-        m = re.search(r"/jobs/(?:~)?([A-Za-z0-9]+)", url)
+        m = re.search(r"/ab/applicants/(\d+)", url)
         if m:
             job["job_id"] = m.group(1)
     except Exception:
         pass
 
-    # Status
+    # Status (Public/Private etc.)
     try:
-        status_el = await el.query_selector(
-            '[data-test="job-status"], [data-test="JobStatus"], .status-badge, .job-status, [class*="status"]'
-        )
+        status_el = await el.query_selector('.qa-wm-opening-status')
         if status_el:
             job["status"] = (await status_el.text_content() or "").strip()
     except Exception:
         pass
 
-    # Applicants count
+    # Posted date
     try:
-        applicants_el = await el.query_selector(
-            '[data-test="applicants-count"], [data-test="ApplicantsCount"], [class*="applicant"]'
-        )
-        if applicants_el:
-            job["applicants_count"] = (await applicants_el.text_content() or "").strip()
-        else:
-            # Fall back: scan spans/divs for "applicant" text
-            spans = await el.query_selector_all("span, div")
-            for span in spans:
-                text = (await span.text_content() or "").strip()
-                if "applicant" in text.lower() and len(text) < 60:
-                    job["applicants_count"] = text
-                    break
+        date_el = await el.query_selector('.qa-wm-opening-info')
+        if date_el:
+            job["posted_date"] = (await date_el.text_content() or "").strip()
     except Exception:
         pass
 
     # Proposals count
     try:
-        proposals_el = await el.query_selector(
-            '[data-test="proposals-count"], [data-test="ProposalsCount"], [class*="proposal"]'
-        )
+        proposals_el = await el.query_selector('[data-test="total-applicants"]')
         if proposals_el:
-            job["proposals_count"] = (await proposals_el.text_content() or "").strip()
+            count = (await proposals_el.text_content() or "").strip()
+            job["applicants_count"] = count
     except Exception:
         pass
 
-    # Budget
+    # New proposals
     try:
-        budget_el = await el.query_selector(
-            '[data-test="budget"], [data-test="Budget"], [class*="budget"], [class*="rate"]'
-        )
-        if budget_el:
-            job["budget"] = (await budget_el.text_content() or "").strip()
-        else:
-            spans = await el.query_selector_all("span, strong")
-            for span in spans:
-                text = (await span.text_content() or "").strip()
-                if "$" in text and len(text) < 60:
-                    job["budget"] = text
-                    break
+        new_el = await el.query_selector('[data-test="new-applicants"]')
+        if new_el:
+            job["new_applicants"] = (await new_el.text_content() or "").strip()
     except Exception:
         pass
 
-    # Posted date
+    # Messaged count
     try:
-        date_el = await el.query_selector(
-            '[data-test="posted-date"], [data-test="PostedDate"], time, [class*="date"], [class*="posted"]'
-        )
-        if date_el:
-            job["posted_date"] = (await date_el.text_content() or "").strip()
+        msg_el = await el.query_selector('[data-test="total-messaged"]')
+        if msg_el:
+            job["messaged_count"] = (await msg_el.text_content() or "").strip()
+    except Exception:
+        pass
+
+    # Hired count
+    try:
+        hired_el = await el.query_selector('[data-test="total-hired"]')
+        if hired_el:
+            job["hired_count"] = (await hired_el.text_content() or "").strip()
     except Exception:
         pass
 
@@ -183,10 +162,10 @@ async def get_applicants(params: ApplicantsParams) -> list[dict]:
     if "/applicants" not in job_url:
         # Extract job ID and build the applicants page URL
         import re
-        m = re.search(r"/jobs/(?:~)?([A-Za-z0-9]+)", job_url)
+        m = re.search(r"/ab/applicants/(\d+)", job_url)
         if m:
             job_id = m.group(1)
-            applicants_url = f"https://www.upwork.com/nx/jobs/~{job_id}/applicants"
+            applicants_url = f"https://www.upwork.com/ab/applicants/{job_id}/applicants"
         else:
             # Just append /applicants as a best-effort
             applicants_url = f"{job_url}/applicants"
@@ -200,14 +179,14 @@ async def get_applicants(params: ApplicantsParams) -> list[dict]:
 
     try:
         await page.wait_for_selector(
-            '[data-test="applicant-tile"], [data-test="ApplicantTile"], .applicant-card, .proposal-row',
+            '[data-test="FreelancerTileProposal ProposalTile"]',
             timeout=10000,
         )
     except Exception:
         pass
 
     applicant_els = await page.query_selector_all(
-        '[data-test="applicant-tile"], [data-test="ApplicantTile"], .applicant-card, .proposal-row'
+        '[data-test="FreelancerTileProposal ProposalTile"]'
     )
     if not applicant_els:
         applicant_els = await page.query_selector_all("article, li[class*='applicant'], li[class*='proposal']")
@@ -224,127 +203,90 @@ async def get_applicants(params: ApplicantsParams) -> list[dict]:
 
 
 async def _extract_applicant(el) -> dict | None:
-    """Extract a single applicant card into a dict."""
+    """Extract a single applicant card into a dict.
+
+    The cards are complex Vue components so class-based selectors are unreliable.
+    Strategy: get the card's full innerText and parse fields via known patterns,
+    with targeted DOM queries only for structured sub-elements.
+    """
+    import re
+
+    try:
+        text = (await el.inner_text() or "").strip()
+    except Exception:
+        return None
+
+    if not text:
+        return None
+
     applicant: dict = {}
 
-    # Freelancer name + profile URL
+    # --- Name: prefer TileIdentity element, fall back to first text line ---
     try:
-        name_el = await el.query_selector(
-            '[data-test="freelancer-name"] a, [data-test="FreelancerName"] a, '
-            'a[href*="/freelancers/"], a[href*="/profile/"]'
-        )
-        if name_el:
-            applicant["freelancer_name"] = (await name_el.text_content() or "").strip()
-            href = await name_el.get_attribute("href")
-            if href:
-                applicant["freelancer_url"] = href if href.startswith("http") else f"https://www.upwork.com{href}"
-        if not applicant.get("freelancer_name"):
-            name_el2 = await el.query_selector(
-                '[data-test="freelancer-name"], [data-test="FreelancerName"], h3, h4'
-            )
-            if name_el2:
-                applicant["freelancer_name"] = (await name_el2.text_content() or "").strip()
+        identity_el = await el.query_selector('[data-test="TileIdentity"]')
+        if identity_el:
+            name_span = await identity_el.query_selector('span.text-base-sm')
+            if name_span:
+                applicant["freelancer_name"] = (await name_span.text_content() or "").strip()
+            if not applicant.get("freelancer_name"):
+                for span in await identity_el.query_selector_all('span'):
+                    t = (await span.text_content() or "").strip()
+                    if t:
+                        applicant["freelancer_name"] = t
+                        break
     except Exception:
         pass
 
     if not applicant.get("freelancer_name"):
+        lines = [l.strip() for l in text.split('\n') if l.strip()]
+        if lines:
+            applicant["freelancer_name"] = lines[0]
+
+    if not applicant.get("freelancer_name"):
         return None
 
-    # Profile title / headline
+    # --- Profile URL ---
     try:
-        title_el = await el.query_selector(
-            '[data-test="freelancer-title"], [data-test="FreelancerTitle"], '
-            '[class*="title"], [class*="headline"], p'
-        )
-        if title_el:
-            applicant["title"] = (await title_el.text_content() or "").strip()
+        profile_link = await el.query_selector('a[href*="/freelancers/"], a[href*="/profile/"]')
+        if profile_link:
+            href = await profile_link.get_attribute("href")
+            if href:
+                applicant["freelancer_url"] = href if href.startswith("http") else f"https://www.upwork.com{href}"
     except Exception:
         pass
 
-    # Country / location
+    # --- Hourly rate: "$25.00/hr" ---
+    rate_m = re.search(r'\$(\d+(?:\.\d+)?)/hr', text)
+    if rate_m:
+        applicant["hourly_rate"] = f"${rate_m.group(1)}/hr"
+
+    # --- Job Success Score: "100% Job Success" ---
+    jss_m = re.search(r'(\d+)%\s*Job\s*Success', text, re.IGNORECASE)
+    if jss_m:
+        applicant["job_success_score"] = f"{jss_m.group(1)}% Job Success"
+
+    # --- Best Match / Boosted badge ---
     try:
-        country_el = await el.query_selector(
-            '[data-test="location"], [data-test="Location"], [class*="location"], [class*="country"]'
-        )
-        if country_el:
-            applicant["country"] = (await country_el.text_content() or "").strip()
+        badge_el = await el.query_selector('[data-test="BestMatchBadge"]')
+        if badge_el:
+            badge_text = (await badge_el.text_content() or "").strip()
+            if badge_text:
+                applicant["badge"] = badge_text
     except Exception:
         pass
 
-    # Hourly rate
-    try:
-        rate_el = await el.query_selector(
-            '[data-test="hourly-rate"], [data-test="HourlyRate"], '
-            '[class*="hourly"], [class*="rate"]'
-        )
-        if rate_el:
-            applicant["hourly_rate"] = (await rate_el.text_content() or "").strip()
-    except Exception:
-        pass
+    # --- Cover letter excerpt: text after "Cover letter - " ---
+    cover_m = re.search(r'Cover letter\s*[-–]\s*(.+?)(?:\n|$)', text, re.IGNORECASE)
+    if cover_m:
+        applicant["cover_letter_excerpt"] = cover_m.group(1).strip()[:300]
 
-    # Total earnings
+    # --- Proposal URL ---
     try:
-        earnings_el = await el.query_selector(
-            '[data-test="total-earnings"], [data-test="TotalEarnings"], [class*="earnings"], [class*="earned"]'
-        )
-        if earnings_el:
-            applicant["total_earnings"] = (await earnings_el.text_content() or "").strip()
-    except Exception:
-        pass
-
-    # Job Success Score
-    try:
-        jss_el = await el.query_selector(
-            '[data-test="job-success-score"], [data-test="JobSuccessScore"], '
-            '[class*="job-success"], [class*="jss"], [class*="score"]'
-        )
-        if jss_el:
-            applicant["job_success_score"] = (await jss_el.text_content() or "").strip()
-    except Exception:
-        pass
-
-    # Cover letter excerpt
-    try:
-        cover_el = await el.query_selector(
-            '[data-test="cover-letter"], [data-test="CoverLetter"], '
-            '[class*="cover-letter"], [class*="coverLetter"]'
-        )
-        if cover_el:
-            text = (await cover_el.text_content() or "").strip()
-            applicant["cover_letter_excerpt"] = text[:200]
-    except Exception:
-        pass
-
-    # Proposal / application URL
-    try:
-        proposal_link = await el.query_selector(
-            'a[href*="/proposal"], a[href*="/applicant"], a[href*="/hire/"]'
-        )
+        proposal_link = await el.query_selector('a[href*="/proposal"], a[href*="/applicant"]')
         if proposal_link:
             href = await proposal_link.get_attribute("href")
             if href:
                 applicant["proposal_url"] = href if href.startswith("http") else f"https://www.upwork.com{href}"
-    except Exception:
-        pass
-
-    # Application status
-    try:
-        status_el = await el.query_selector(
-            '[data-test="application-status"], [data-test="ApplicationStatus"], '
-            '[class*="status"]'
-        )
-        if status_el:
-            applicant["status"] = (await status_el.text_content() or "").strip()
-    except Exception:
-        pass
-
-    # Proposed bid (fixed-price)
-    try:
-        bid_el = await el.query_selector(
-            '[data-test="proposed-bid"], [data-test="ProposedBid"], [class*="bid"]'
-        )
-        if bid_el:
-            applicant["proposed_bid"] = (await bid_el.text_content() or "").strip()
     except Exception:
         pass
 

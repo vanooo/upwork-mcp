@@ -32,6 +32,13 @@ from .tools.contracts import (
     get_contract_details,
     get_work_diary,
 )
+from .tools.client import (
+    ApplicantsParams,
+    ApplicantDetailParams,
+    list_my_jobs,
+    get_applicants,
+    get_applicant_detail,
+)
 
 # Initialize FastMCP server
 mcp = FastMCP(
@@ -278,6 +285,44 @@ async def upwork_get_work_diary(
     Returns work diary with daily hours and earnings.
     """
     return await get_work_diary(contract_url, week_offset)
+
+
+# ============================================================================
+# Client Tools
+# ============================================================================
+
+
+@mcp.tool()
+async def upwork_list_my_jobs() -> list[dict]:
+    """List all jobs you've posted as a client on Upwork.
+
+    Returns a list of your published jobs with applicant counts and status.
+    """
+    return await list_my_jobs()
+
+
+@mcp.tool()
+async def upwork_get_applicants(
+    job_url: Annotated[str, Field(description="Full Upwork job URL")],
+) -> list[dict]:
+    """Get list of applicants for a job you posted.
+
+    Returns applicant info including name, rate, JSS, cover letter excerpt.
+    """
+    params = ApplicantsParams(job_url=job_url)
+    return await get_applicants(params)
+
+
+@mcp.tool()
+async def upwork_get_applicant_detail(
+    proposal_url: Annotated[str, Field(description="URL to the applicant's proposal")],
+) -> dict:
+    """Get detailed information about a specific applicant.
+
+    Returns full cover letter, profile info, skills, and messages.
+    """
+    params = ApplicantDetailParams(proposal_url=proposal_url)
+    return await get_applicant_detail(params)
 
 
 # ============================================================================

@@ -1,7 +1,10 @@
 """Contract tools for Upwork MCP."""
 
 from pydantic import BaseModel, Field
+from .. import cache
 from ..browser.client import get_browser
+
+_MAX_SCRAPE = 50
 
 
 class ContractsParams(BaseModel):
@@ -21,90 +24,89 @@ async def get_contracts(params: ContractsParams | None = None) -> list[dict]:
     if params is None:
         params = ContractsParams()
 
+    cached = cache.get_cached("contracts", params.status)
+    if cached is not None:
+        return cached[:params.limit]
+
     browser = get_browser()
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    # Navigate to contracts page
-    url = "https://www.upwork.com/nx/wm/contracts"
+    # "active" has its own dashboard with a distinct tile layout
+    # (section[data-test="contract-tile-<id>"]); "ended"/"all" are both served
+    # from the contract-history lister (section[data-test="contract-<id>"]),
+    # which mixes active and ended contracts and must be filtered by badge text.
+    # domcontentloaded, not networkidle: both pages keep background network
+    # activity going (polling/websockets) and never truly go idle, which made
+    # networkidle time out intermittently. The selector wait below is the real gate.
     if params.status == "active":
-        url += "?status=active"
-    elif params.status == "ended":
-        url += "?status=closed"
+        await page.goto("https://www.upwork.com/nx/wm/freelancer/home", wait_until="domcontentloaded")
+        row_selector = 'section[data-test^="contract-tile-"]'
+    else:
+        await page.goto("https://www.upwork.com/nx/wm/freelancer/contracts", wait_until="domcontentloaded")
+        row_selector = 'section[data-test^="contract-"]:not([data-test*="tile"])'
 
-    await page.goto(url, wait_until="networkidle")
+    try:
+        await page.wait_for_selector(row_selector, timeout=15000)
+    except Exception:
+        return []
+
+    contract_els = await page.query_selector_all(row_selector)
 
     contracts = []
-
-    # Wait for contracts list
-    try:
-        await page.wait_for_selector('[data-test="contract-tile"], .contract-row, table tbody tr', timeout=10000)
-    except Exception:
-        pass
-
-    # Extract contract items
-    contract_els = await page.query_selector_all('[data-test="contract-tile"], .contract-row, table tbody tr')
-
-    for el in contract_els[:params.limit]:
+    for el in contract_els:
         try:
             contract = await _extract_contract(el)
-            if contract:
-                contracts.append(contract)
         except Exception:
             continue
+        if not contract:
+            continue
+        if params.status == "ended" and contract.get("status", "").lower() != "ended":
+            continue
+        contracts.append(contract)
+        if len(contracts) >= _MAX_SCRAPE:
+            break
 
-    return contracts
+    cache.set_cached("contracts", contracts, params.status)
+    return contracts[:params.limit]
 
 
 async def _extract_contract(el) -> dict | None:
-    """Extract contract data from element."""
+    """Extract contract data from a contract tile/section element."""
     contract = {}
 
-    # Job title
-    title_el = await el.query_selector('[data-test="job-title"], .job-title, a')
+    title_el = await el.query_selector('h2[data-test$="-title"]')
     if title_el:
         contract["title"] = (await title_el.text_content() or "").strip()
-        href = await title_el.get_attribute("href")
-        if href:
-            contract["url"] = href if href.startswith("http") else f"https://www.upwork.com{href}"
 
     if not contract.get("title"):
         return None
 
-    # Client name
-    client_el = await el.query_selector('[data-test="client-name"], .client-name')
-    if client_el:
-        contract["client_name"] = (await client_el.text_content() or "").strip()
+    hired_by_el = await el.query_selector('p[data-test="hired-by-label"]')
+    if hired_by_el:
+        contract["client_name"] = (await hired_by_el.text_content() or "").strip().removeprefix("Hired by").strip()
 
-    # Status
-    status_el = await el.query_selector('[data-test="contract-status"], .status-badge')
-    if status_el:
-        contract["status"] = (await status_el.text_content() or "").strip()
+    company_el = await el.query_selector('p[data-test="client-company-name"]')
+    if company_el:
+        contract["client_company"] = (await company_el.text_content() or "").strip()
 
-    # Contract type (hourly/fixed)
-    type_el = await el.query_selector('[data-test="contract-type"], .contract-type')
-    if type_el:
-        contract["type"] = (await type_el.text_content() or "").strip()
+    badge_label_el = await el.query_selector('div[data-test^="badge-label-"]')
+    if badge_label_el:
+        contract["status"] = (await badge_label_el.text_content() or "").strip()
 
-    # Rate/Budget
-    rate_el = await el.query_selector('[data-test="hourly-rate"], .rate, [data-test="budget"]')
+    rate_el = await el.query_selector('span[data-test="rate-info"], div[data-test="charge-rate"]')
     if rate_el:
-        contract["rate"] = (await rate_el.text_content() or "").strip()
+        contract["rate"] = " ".join((await rate_el.text_content() or "").split())
 
-    # Total earned
-    earned_el = await el.query_selector('[data-test="total-earned"], .earnings')
-    if earned_el:
-        contract["total_earned"] = (await earned_el.text_content() or "").strip()
-
-    # Start date
-    start_el = await el.query_selector('[data-test="start-date"], .start-date')
-    if start_el:
-        contract["start_date"] = (await start_el.text_content() or "").strip()
-
-    # End date (for ended contracts)
-    end_el = await el.query_selector('[data-test="end-date"], .end-date')
-    if end_el:
-        contract["end_date"] = (await end_el.text_content() or "").strip()
+    dates_el = await el.query_selector('div[data-test$="-dates"], div[data-test="tile-dates"]')
+    if dates_el:
+        dates_text = " ".join((await dates_el.text_content() or "").split())
+        if " - " in dates_text:
+            start, _, end = dates_text.partition(" - ")
+            contract["start_date"] = start.strip()
+            contract["end_date"] = end.strip()
+        else:
+            contract["start_date"] = dates_text
 
     return contract
 
@@ -117,11 +119,17 @@ async def get_contract_details(contract_url: str) -> dict:
 
     Returns full contract details including milestones, hours logged, and feedback.
     """
+    cached = cache.get_cached("contract_details", contract_url)
+    if cached is not None:
+        return cached
+
     browser = get_browser()
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    await page.goto(contract_url, wait_until="networkidle")
+    # domcontentloaded, not networkidle: Upwork's nx pages keep background
+    # network activity going and can make networkidle time out intermittently.
+    await page.goto(contract_url, wait_until="domcontentloaded")
 
     details = {"url": contract_url}
 
@@ -211,6 +219,7 @@ async def get_contract_details(contract_url: str) -> dict:
     if end_el:
         details["end_date"] = (await end_el.text_content() or "").strip()
 
+    cache.set_cached("contract_details", details, contract_url)
     return details
 
 
@@ -223,6 +232,11 @@ async def get_work_diary(contract_url: str, week_offset: int = 0) -> dict:
 
     Returns work diary with daily hours and screenshots.
     """
+    diary_key = f"{contract_url}:{week_offset}"
+    cached = cache.get_cached("work_diary", diary_key)
+    if cached is not None:
+        return cached
+
     browser = get_browser()
     await browser.ensure_logged_in()
     page = await browser.get_page()
@@ -230,7 +244,7 @@ async def get_work_diary(contract_url: str, week_offset: int = 0) -> dict:
     # Navigate to work diary
     # The exact URL structure may vary
     diary_url = contract_url.replace("/contracts/", "/work-diary/")
-    await page.goto(diary_url, wait_until="networkidle")
+    await page.goto(diary_url, wait_until="domcontentloaded")
 
     diary = {"contract_url": contract_url, "days": []}
 
@@ -264,4 +278,5 @@ async def get_work_diary(contract_url: str, week_offset: int = 0) -> dict:
     if total_earnings_el:
         diary["weekly_earnings"] = (await total_earnings_el.text_content() or "").strip()
 
+    cache.set_cached("work_diary", diary, diary_key)
     return diary

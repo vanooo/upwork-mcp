@@ -1,9 +1,10 @@
 """Job search and details tools for Upwork MCP."""
 
-import re
 import asyncio
+import re
 import urllib.parse
 from pydantic import BaseModel, Field
+from .. import cache
 from ..browser.client import get_browser
 
 
@@ -34,8 +35,10 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
     browser = get_browser()
     page = await browser.get_page()
 
-    # Build search URL
-    base_url = "https://www.upwork.com/nx/find-work/best-matches"
+    # Build search URL. NOTE: /nx/find-work/best-matches ignores the `q` param
+    # entirely and just shows the personalized recommendation feed regardless
+    # of query — /nx/search/jobs/ is the real keyword-filtered search page.
+    base_url = "https://www.upwork.com/nx/search/jobs/"
     query_params = {"q": params.query}
 
     if params.job_type:
@@ -48,77 +51,106 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
             query_params["contractor_tier"] = level
 
     url = f"{base_url}?{urllib.parse.urlencode(query_params)}"
-    await page.goto(url, wait_until="networkidle")
-    await asyncio.sleep(3)
+    # domcontentloaded, not networkidle: this page keeps background network
+    # activity going and can make networkidle time out intermittently.
+    await page.goto(url, wait_until="domcontentloaded")
+    try:
+        await page.wait_for_selector('article[data-test="JobTile"]', timeout=15000)
+    except Exception:
+        return []
 
     jobs = []
+    tiles = await page.query_selector_all('article[data-test="JobTile"]')
 
-    # Get job sections (each section contains one job)
-    sections = await page.query_selector_all("section")
-
-    for section in sections[:params.limit * 2]:  # Check more sections
+    for tile in tiles[:params.limit]:
         try:
-            job = {}
-
-            # Get title from h3 or h4 link
-            title_link = await section.query_selector("h3 a, h4 a")
-            if not title_link:
-                continue
-
-            title = await title_link.text_content()
-            href = await title_link.get_attribute("href")
-
-            if not title or not href or "/jobs/" not in href:
-                continue
-
-            job["title"] = title.strip()
-            job["url"] = f"https://www.upwork.com{href}" if href.startswith("/") else href
-
-            # Get description snippet
-            desc_el = await section.query_selector("p, [data-test='job-description-text']")
-            if desc_el:
-                desc = await desc_el.text_content()
-                if desc:
-                    job["description"] = desc.strip()[:300]
-
-            # Get budget/rate info
-            for sel in ["strong", "span"]:
-                els = await section.query_selector_all(sel)
-                for el in els:
-                    text = await el.text_content()
-                    if text and ("$" in text or "hourly" in text.lower() or "fixed" in text.lower()):
-                        job["budget"] = text.strip()
-                        break
-                if "budget" in job:
-                    break
-
-            # Get skills
-            skill_els = await section.query_selector_all("button, [class*='skill'], [class*='token']")
-            skills = []
-            for el in skill_els[:8]:
-                text = await el.text_content()
-                if text and len(text.strip()) > 1 and len(text.strip()) < 30:
-                    skills.append(text.strip())
-            if skills:
-                job["skills"] = skills
-
-            # Get posted time
-            time_els = await section.query_selector_all("span, small")
-            for el in time_els:
-                text = await el.text_content()
-                if text and ("ago" in text.lower() or "posted" in text.lower()):
-                    job["posted"] = text.strip()
-                    break
-
-            jobs.append(job)
-
-            if len(jobs) >= params.limit:
-                break
-
+            job = await _extract_job_tile(tile)
+            if job:
+                jobs.append(job)
         except Exception:
             continue
 
     return jobs
+
+
+async def _extract_job_tile(tile) -> dict | None:
+    """Extract a job summary from a search-results job tile, including the
+    client-quality signal (payment verified, spend, rating, competition) that's
+    already present on the list page without needing a per-job detail fetch."""
+    job = {}
+
+    title_link = await tile.query_selector('a[data-test^="job-tile-title-link"]')
+    if not title_link:
+        return None
+
+    title = await title_link.text_content()
+    href = await title_link.get_attribute("href")
+    if not title or not href:
+        return None
+
+    job["title"] = title.strip()
+    job["url"] = f"https://www.upwork.com{href}" if href.startswith("/") else href
+
+    posted_el = await tile.query_selector('[data-test="job-pubilshed-date"]')
+    if posted_el:
+        job["posted"] = (await posted_el.text_content() or "").strip()
+
+    job_type_el = await tile.query_selector('[data-test="job-type-label"]')
+    if job_type_el:
+        job["job_type"] = (await job_type_el.text_content() or "").strip()
+
+    experience_el = await tile.query_selector('[data-test="experience-level"]')
+    if experience_el:
+        job["experience_level"] = (await experience_el.text_content() or "").strip()
+
+    duration_el = await tile.query_selector('[data-test="duration-label"]')
+    if duration_el:
+        job["duration"] = (await duration_el.text_content() or "").strip()
+
+    # Budget/rate: many hourly jobs don't disclose a rate upfront (the client
+    # asks freelancers to propose one), so this is often absent — that's real
+    # data, not a scraping failure.
+    budget_el = await tile.query_selector('[data-test*="budget" i], [data-test*="rate-range" i]')
+    if budget_el:
+        job["budget"] = (await budget_el.text_content() or "").strip()
+
+    desc_el = await tile.query_selector('[data-test*="JobDescription"]')
+    if desc_el:
+        job["description"] = (await desc_el.text_content() or "").strip()[:500]
+
+    skill_els = await tile.query_selector_all('button[data-test="token"]')
+    skills = [(await el.text_content() or "").strip() for el in skill_els]
+    skills = [s for s in skills if s]
+    if skills:
+        job["skills"] = skills
+
+    proposals_el = await tile.query_selector('[data-test="proposals-tier"]')
+    if proposals_el:
+        job["proposals"] = (await proposals_el.text_content() or "").strip()
+
+    # Client-quality fields, already on the list page
+    client = {}
+    payment_el = await tile.query_selector('[data-test="payment-verified"]')
+    if payment_el:
+        payment_text = (await payment_el.text_content() or "")
+        client["payment_verified"] = "unverified" not in payment_text.lower()
+
+    feedback_el = await tile.query_selector('[data-test="total-feedback"]')
+    if feedback_el:
+        client["rating"] = (await feedback_el.text_content() or "").strip()
+
+    spent_el = await tile.query_selector('[data-test="total-spent"]')
+    if spent_el:
+        client["total_spent"] = (await spent_el.text_content() or "").strip()
+
+    location_el = await tile.query_selector('[data-test="location"]')
+    if location_el:
+        client["location"] = (await location_el.text_content() or "").strip()
+
+    if client:
+        job["client"] = client
+
+    return job
 
 
 async def get_job_details(params: JobDetailsParams) -> dict:
@@ -127,86 +159,116 @@ async def get_job_details(params: JobDetailsParams) -> dict:
     Returns comprehensive job details including description, client history,
     skills required, and application requirements.
     """
-    browser = get_browser()
-    page = await browser.get_page()
-
     # Normalize URL
     url = params.job_url
     if not url.startswith("http"):
         url = f"https://www.upwork.com/jobs/{url}"
 
-    await page.goto(url, wait_until="networkidle")
+    cached = cache.get_cached("job_details", url)
+    if cached is not None:
+        return cached
+
+    browser = get_browser()
+    page = await browser.get_page()
+
+    await page.goto(url, wait_until="domcontentloaded")
     await asyncio.sleep(3)
 
     job = {"url": url}
 
-    # Title
-    title_el = await page.query_selector("h1, h2")
+    # Title (only non-empty h4 on the page)
+    title_el = await page.query_selector("h4")
     if title_el:
         job["title"] = (await title_el.text_content() or "").strip()
 
     # Full description
-    desc_el = await page.query_selector("[data-test='description'], .description, article p")
+    desc_el = await page.query_selector('[data-test="Description"]')
     if desc_el:
         job["description"] = (await desc_el.text_content() or "").strip()
 
-    # Get all text blocks to find budget, experience, etc.
-    all_text = await page.query_selector_all("p, span, div")
-    for el in all_text:
-        text = await el.text_content()
-        if not text:
-            continue
-        text = text.strip()
+    # Budget / job type / duration / experience are each rendered as an icon
+    # (data-cy) with the label text in the shared parent <li>
+    async def _icon_label(data_cy: str) -> str | None:
+        el = await page.query_selector(f'[data-cy="{data_cy}"]')
+        if not el:
+            return None
+        parent = await el.evaluate_handle("el => el.closest('li') || el.parentElement")
+        parent_el = parent.as_element()
+        text = await parent_el.text_content() if parent_el else None
+        return " ".join((text or "").split()) or None
 
-        # Budget
-        if "$" in text and len(text) < 50 and not job.get("budget"):
-            job["budget"] = text
+    budget = await _icon_label("clock-timelog")
+    if budget:
+        job["budget"] = budget
 
-        # Experience level
-        if any(x in text.lower() for x in ["entry level", "intermediate", "expert"]):
-            if not job.get("experience_level"):
-                job["experience_level"] = text
+    hours_commitment = await _icon_label("clock-hourly")
+    if hours_commitment:
+        job["hours_per_week"] = hours_commitment
 
-        # Project length
-        if any(x in text.lower() for x in ["less than", "1 to 3", "3 to 6", "more than"]):
-            if "month" in text.lower() and not job.get("project_length"):
-                job["project_length"] = text
+    duration = await _icon_label("duration3")
+    if duration:
+        job["project_length"] = duration
+
+    experience_level = await _icon_label("expertise")
+    if experience_level:
+        job["experience_level"] = experience_level
+
+    jss_req_el = await page.query_selector('[data-cy="min-success-score"]')
+    if jss_req_el:
+        job["job_success_score_required"] = (await jss_req_el.text_content() or "").strip()
 
     # Skills
-    skill_els = await page.query_selector_all("[class*='skill'], [class*='token'], button")
-    skills = []
-    for el in skill_els[:15]:
-        text = await el.text_content()
-        if text and 2 < len(text.strip()) < 30:
-            skills.append(text.strip())
+    skill_els = await page.query_selector_all(".skills-list a.air3-badge")
+    skills = [(await el.text_content() or "").strip() for el in skill_els]
+    skills = [s for s in skills if s]
     if skills:
-        job["skills"] = list(set(skills))[:10]
+        job["skills"] = skills
 
     # Client info
     client = {}
-    client_section = await page.query_selector("[data-test='client-info'], [class*='client']")
+    client_section = await page.query_selector('[data-test="about-client-container"]')
     if client_section:
-        client_text = await client_section.text_content()
-        if client_text:
-            # Look for location, rating, etc.
-            if "Payment" in client_text and "verified" in client_text.lower():
-                client["payment_verified"] = True
-            # Extract spending info
-            spent_match = re.search(r"\$[\d,]+[KMB]?\+?\s*(spent|total)", client_text, re.I)
-            if spent_match:
-                client["total_spent"] = spent_match.group(0)
+        payment_text = (await client_section.text_content() or "")
+        client["payment_verified"] = "payment method not verified" not in payment_text.lower()
+
+    location_el = await page.query_selector('[data-qa="client-location"]')
+    if location_el:
+        client["location"] = " ".join((await location_el.text_content() or "").split())
+
+    spend_el = await page.query_selector('[data-qa="client-spend"]')
+    if spend_el:
+        client["total_spent"] = (await spend_el.text_content() or "").strip()
+
+    hires_el = await page.query_selector('[data-qa="client-hires"]')
+    if hires_el:
+        client["hires"] = (await hires_el.text_content() or "").strip()
+
+    hourly_rate_el = await page.query_selector('[data-qa="client-hourly-rate"]')
+    if hourly_rate_el:
+        client["avg_hourly_rate_paid"] = (await hourly_rate_el.text_content() or "").strip()
+
+    company_profile_el = await page.query_selector('[data-qa="client-company-profile"]')
+    if company_profile_el:
+        client["company_profile"] = " ".join((await company_profile_el.text_content() or "").split())
+
+    member_since_el = await page.query_selector('[data-qa="client-contract-date"]')
+    if member_since_el:
+        client["member_since"] = (await member_since_el.text_content() or "").strip()
+
+    job_stats_el = await page.query_selector('[data-qa="client-job-posting-stats"]')
+    if job_stats_el:
+        client["job_posting_stats"] = " ".join((await job_stats_el.text_content() or "").split())
 
     if client:
         job["client"] = client
 
-    # Connects required
-    connects_els = await page.query_selector_all("span, div")
-    for el in connects_els:
-        text = await el.text_content()
-        if text and "connect" in text.lower():
-            numbers = re.findall(r"\d+", text)
-            if numbers:
-                job["connects_required"] = int(numbers[0])
-                break
+    # Connects required to submit a proposal — rendered with no data-test/data-cy/
+    # data-qa hook ("Send a proposal for: <N> Connects"), so matched by regex
+    # against the page's own text like get_connects_balance's "Connects: N" parse.
+    body_text = await page.evaluate("() => document.body.innerText")
+    connects_match = re.search(r"Send a proposal for:\s*(\d+)\s*Connects", body_text or "")
+    if connects_match:
+        job["connects_required"] = int(connects_match.group(1))
 
+    cache.set_cached("job_details", job, url)
     return job

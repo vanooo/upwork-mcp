@@ -1,155 +1,159 @@
 """Profile and connects tools for Upwork MCP."""
 
+import re
+
+from .. import cache
 from ..browser.client import get_browser
+
+
+async def _own_profile_url(page) -> str | None:
+    """Discover the logged-in user's own profile URL via the account nav menu."""
+    if "/nx/" not in page.url and "/ab/" not in page.url:
+        await page.goto("https://www.upwork.com/nx/find-work/best-matches", wait_until="domcontentloaded")
+    link = await page.query_selector('a[href^="/freelancers/~"]')
+    if link:
+        href = await link.get_attribute("href")
+        if href:
+            return href if href.startswith("http") else f"https://www.upwork.com{href}"
+    return None
 
 
 async def get_my_profile() -> dict:
     """Get your Upwork freelancer profile information.
 
     Returns profile data including name, title, hourly rate, JSS score,
-    availability status, and skill tags.
+    and connects balance.
     """
+    cached = cache.get_cached("profile")
+    if cached is not None:
+        return cached
+
     browser = get_browser()
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    await page.goto("https://www.upwork.com/freelancers/settings/profile", wait_until="networkidle")
+    profile_url = await _own_profile_url(page)
+    if not profile_url:
+        return {}
+
+    await page.goto(profile_url, wait_until="networkidle")
 
     profile = {}
 
     # Name
-    name_el = await page.query_selector('[data-test="profile-name"], h1, .profile-name')
+    name_el = await page.query_selector('h2[itemprop="name"]')
     if name_el:
         profile["name"] = (await name_el.text_content() or "").strip()
 
-    # Professional title
-    title_el = await page.query_selector('[data-test="profile-title"], .profile-title, [data-cy="title"]')
-    if title_el:
-        profile["title"] = (await title_el.text_content() or "").strip()
+    # Professional title (h3 that owns the "Edit title" button)
+    title_btn = await page.query_selector('button[aria-label="Edit title"]')
+    if title_btn:
+        title_h3 = await title_btn.evaluate_handle("btn => btn.closest('h3')")
+        title_text = await title_h3.as_element().text_content() if title_h3 else None
+        if title_text:
+            profile["title"] = title_text.replace("Edit title", "").strip()
 
-    # Hourly rate
-    rate_el = await page.query_selector('[data-test="hourly-rate"], .hourly-rate, [data-cy="rate"]')
-    if rate_el:
-        profile["hourly_rate"] = (await rate_el.text_content() or "").strip()
+    # Hourly rate (h3 that owns the "Edit hourly rate" button)
+    rate_btn = await page.query_selector('button[aria-label="Edit hourly rate"]')
+    if rate_btn:
+        rate_h3 = await rate_btn.evaluate_handle("btn => btn.closest('h3')")
+        rate_text = await rate_h3.as_element().text_content() if rate_h3 else None
+        if rate_text:
+            match = re.search(r'\$[\d,.]+\s*/\s*hr', rate_text)
+            if match:
+                profile["hourly_rate"] = match.group(0).strip()
 
-    # Profile overview/bio
-    overview_el = await page.query_selector('[data-test="profile-overview"], .profile-overview, [data-cy="overview"]')
-    if overview_el:
-        profile["overview"] = (await overview_el.text_content() or "").strip()
+    # Job Success Score
+    jss_label = await page.query_selector('[data-test="badge-hidden-label"]')
+    if jss_label:
+        jss_text = await jss_label.evaluate("el => el.parentElement.textContent")
+        match = re.search(r'\d+%', jss_text or "")
+        if match:
+            profile["job_success_score"] = match.group(0)
 
-    # Skills
-    skill_els = await page.query_selector_all('[data-test="skill"], .skill-badge, .air3-token')
-    profile["skills"] = []
-    for el in skill_els:
-        text = await el.text_content()
-        if text:
-            profile["skills"].append(text.strip())
+    # Connects balance is shown on the same profile page
+    body_text = await page.evaluate("() => document.body.innerText")
+    connects_match = re.search(r'Connects:\s*([\d,]+)', body_text or "")
+    if connects_match:
+        profile["connects"] = {"available": int(connects_match.group(1).replace(",", ""))}
 
-    # Now get stats from a different page
-    await page.goto("https://www.upwork.com/nx/find-work/best-matches", wait_until="networkidle")
-
-    # Try to get JSS from sidebar or header
-    jss_el = await page.query_selector('[data-test="jss"], .jss-score, [data-cy="jss"]')
-    if jss_el:
-        profile["job_success_score"] = (await jss_el.text_content() or "").strip()
-
-    # Availability badge
-    avail_el = await page.query_selector('[data-test="availability"], .availability-badge')
-    if avail_el:
-        profile["availability"] = (await avail_el.text_content() or "").strip()
-
-    # Profile completeness
-    complete_el = await page.query_selector('[data-test="profile-completeness"], .profile-complete')
-    if complete_el:
-        profile["profile_completeness"] = (await complete_el.text_content() or "").strip()
-
-    # Get connects balance
-    connects = await get_connects_balance()
-    profile["connects"] = connects
-
+    cache.set_cached("profile", profile)
     return profile
 
 
 async def get_connects_balance() -> dict:
-    """Get current Upwork Connects balance and usage.
+    """Get current Upwork Connects balance.
 
-    Returns the number of available connects, pending connects,
-    and connects balance details.
+    Returns the number of available connects.
     """
+    cached = cache.get_cached("connects")
+    if cached is not None:
+        return cached
+
     browser = get_browser()
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    # Navigate to connects page
-    await page.goto("https://www.upwork.com/nx/plans/connects/balance", wait_until="networkidle")
+    profile_url = await _own_profile_url(page)
+    if not profile_url:
+        return {}
 
-    connects = {}
+    await page.goto(profile_url, wait_until="networkidle")
 
-    # Available connects
-    available_el = await page.query_selector('[data-test="connects-available"], .connects-balance, [data-cy="available-connects"]')
-    if available_el:
-        text = (await available_el.text_content() or "").strip()
-        # Extract number
-        import re
-        numbers = re.findall(r'\d+', text)
-        if numbers:
-            connects["available"] = int(numbers[0])
-
-    # If we couldn't find it, try the header/sidebar on main page
-    if "available" not in connects:
-        await page.goto("https://www.upwork.com/nx/find-work/", wait_until="networkidle")
-        connects_el = await page.query_selector('[data-test="connects-count"], .connects-count')
-        if connects_el:
-            text = (await connects_el.text_content() or "").strip()
-            import re
-            numbers = re.findall(r'\d+', text)
-            if numbers:
-                connects["available"] = int(numbers[0])
-
-    # Try to get additional connects info
-    pending_el = await page.query_selector('[data-test="pending-connects"]')
-    if pending_el:
-        text = (await pending_el.text_content() or "").strip()
-        import re
-        numbers = re.findall(r'\d+', text)
-        if numbers:
-            connects["pending"] = int(numbers[0])
-
-    return connects
+    body_text = await page.evaluate("() => document.body.innerText")
+    match = re.search(r'Connects:\s*([\d,]+)', body_text or "")
+    result = {"available": int(match.group(1).replace(",", ""))} if match else {}
+    cache.set_cached("connects", result)
+    return result
 
 
 async def get_profile_stats() -> dict:
-    """Get profile statistics including earnings and work history.
+    """Get profile statistics including active contract count and total contract count.
 
-    Returns stats like total earnings, hours worked, jobs completed.
+    Returns stats like active contract count, total contracts, and earnings available now.
     """
+    cached = cache.get_cached("profile_stats")
+    if cached is not None:
+        return cached
+
     browser = get_browser()
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    # Navigate to work diary or stats page
-    await page.goto("https://www.upwork.com/nx/wm/contracts", wait_until="networkidle")
-
     stats = {}
 
-    # Total earnings
-    earnings_el = await page.query_selector('[data-test="total-earnings"], .earnings-total')
+    # Active contracts
+    # domcontentloaded, not networkidle: this page keeps background network
+    # activity going and can make networkidle time out intermittently.
+    await page.goto("https://www.upwork.com/nx/wm/freelancer/home", wait_until="domcontentloaded")
+    try:
+        await page.wait_for_selector('section[data-test^="contract-tile-"], [data-test="available-earnings"]', timeout=15000)
+    except Exception:
+        pass
+
+    active_els = await page.query_selector_all('section[data-test^="contract-tile-"]')
+    stats["active_contracts"] = len(active_els)
+
+    earnings_el = await page.query_selector('[data-test="available-earnings"]')
     if earnings_el:
-        stats["total_earnings"] = (await earnings_el.text_content() or "").strip()
+        text = (await earnings_el.text_content() or "").strip()
+        match = re.search(r'\$[\d,.]+', text)
+        if match:
+            stats["earnings_available_now"] = match.group(0)
 
-    # Active contracts count
-    active_el = await page.query_selector('[data-test="active-contracts"], .active-count')
-    if active_el:
-        stats["active_contracts"] = (await active_el.text_content() or "").strip()
+    # Total contract count (all-time), from the contract history lister header
+    await page.goto("https://www.upwork.com/nx/wm/freelancer/contracts", wait_until="domcontentloaded")
+    try:
+        await page.wait_for_selector('[data-test="contractsListerResults"]', timeout=15000)
+    except Exception:
+        pass
 
-    # Total hours
-    hours_el = await page.query_selector('[data-test="total-hours"], .hours-total')
-    if hours_el:
-        stats["total_hours"] = (await hours_el.text_content() or "").strip()
+    results_el = await page.query_selector('[data-test="contractsListerResults"]')
+    if results_el:
+        text = (await results_el.text_content() or "").strip()
+        match = re.search(r'([\d,]+)\s*results?', text)
+        if match:
+            stats["total_contracts"] = int(match.group(1).replace(",", ""))
 
-    # Jobs completed
-    jobs_el = await page.query_selector('[data-test="jobs-completed"], .jobs-count')
-    if jobs_el:
-        stats["jobs_completed"] = (await jobs_el.text_content() or "").strip()
-
+    cache.set_cached("profile_stats", stats)
     return stats

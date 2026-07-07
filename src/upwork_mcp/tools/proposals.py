@@ -1,7 +1,14 @@
 """Proposal tools for Upwork MCP."""
 
+import re
+
 from pydantic import BaseModel, Field
+from .. import cache
 from ..browser.client import get_browser
+
+# Internal cap used when (re-)scraping live, independent of what the caller
+# asked for, so a single cached scrape can serve any limit up to this cap.
+_MAX_SCRAPE = 50
 
 
 class ProposalsParams(BaseModel):
@@ -27,50 +34,62 @@ async def get_proposals(params: ProposalsParams) -> list[dict]:
 
     Returns a list of proposals with job title, status, bid amount, and dates.
     """
+    status = params.status.lower()
+
+    cached = cache.get_cached("proposals", status)
+    if cached is not None:
+        return cached[:params.limit]
+
     browser = get_browser()
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    # Navigate to proposals page
-    status_path = {
-        "active": "active",
-        "submitted": "submitted",
-        "archived": "archived",
-        "all": ""
-    }.get(params.status.lower(), "active")
-
-    url = f"https://www.upwork.com/nx/proposals/{'?status=' + status_path if status_path else ''}"
-    await page.goto(url, wait_until="networkidle")
+    # Upwork's proposals page has three tabs: Active (which itself contains both
+    # "active proposal" invitations and "submitted proposals"), Referrals, and
+    # Archived. Map the requested status onto the tab(s) that hold it.
+    urls = {
+        "active": ["https://www.upwork.com/nx/proposals/"],
+        "submitted": ["https://www.upwork.com/nx/proposals/"],
+        "archived": ["https://www.upwork.com/nx/proposals/archived"],
+        "all": [
+            "https://www.upwork.com/nx/proposals/",
+            "https://www.upwork.com/nx/proposals/archived",
+        ],
+    }.get(status, ["https://www.upwork.com/nx/proposals/"])
 
     proposals = []
+    for url in urls:
+        await page.goto(url, wait_until="networkidle")
 
-    # Wait for proposals to load
-    try:
-        await page.wait_for_selector('[data-test="proposal-tile"], .proposal-row', timeout=10000)
-    except Exception:
-        # No proposals or different structure
-        pass
-
-    # Extract proposal cards
-    proposal_els = await page.query_selector_all('[data-test="proposal-tile"], .proposal-row, article')
-
-    for el in proposal_els[:params.limit]:
         try:
-            proposal = await _extract_proposal(el)
-            if proposal:
-                proposals.append(proposal)
+            await page.wait_for_selector('table.up-proposals-list__block', timeout=10000)
         except Exception:
             continue
 
-    return proposals
+        row_els = await page.query_selector_all('tr[data-qa^="item"]')
+        for el in row_els:
+            if len(proposals) >= _MAX_SCRAPE:
+                break
+            try:
+                proposal = await _extract_proposal(el)
+                if proposal:
+                    proposals.append(proposal)
+            except Exception:
+                continue
+
+        if len(proposals) >= _MAX_SCRAPE:
+            break
+
+    cache.set_cached("proposals", proposals, status)
+    return proposals[:params.limit]
 
 
 async def _extract_proposal(el) -> dict | None:
-    """Extract proposal data from element."""
+    """Extract proposal data from a proposals-table row."""
     proposal = {}
 
-    # Job title
-    title_el = await el.query_selector('[data-test="job-title"], .job-title, a h3, h4')
+    # Job title / URL
+    title_el = await el.query_selector('td[data-cy="job-info"] a')
     if title_el:
         proposal["job_title"] = (await title_el.text_content() or "").strip()
         href = await title_el.get_attribute("href")
@@ -80,38 +99,21 @@ async def _extract_proposal(el) -> dict | None:
     if not proposal.get("job_title"):
         return None
 
-    # Status
-    status_el = await el.query_selector('[data-test="proposal-status"], .status-badge, .proposal-status')
-    if status_el:
-        proposal["status"] = (await status_el.text_content() or "").strip()
-
-    # Bid/rate
-    bid_el = await el.query_selector('[data-test="bid-amount"], .bid, .rate')
-    if bid_el:
-        proposal["bid"] = (await bid_el.text_content() or "").strip()
-
-    # Submitted date
-    date_el = await el.query_selector('[data-test="submitted-date"], .date, time')
-    if date_el:
-        proposal["submitted"] = (await date_el.text_content() or "").strip()
+    # Received/submitted date (e.g. "Received Jul 2, 2026" / "4 days ago")
+    time_el = await el.query_selector('td[data-cy="time-slot"]')
+    if time_el:
+        proposal["submitted"] = " ".join((await time_el.text_content() or "").split())
 
     # Client viewed
-    viewed_el = await el.query_selector('[data-test="client-viewed"], .viewed')
-    proposal["client_viewed"] = viewed_el is not None
+    views_el = await el.query_selector('td[data-cy="proposal-views-slot"]')
+    if views_el:
+        views_text = (await views_el.text_content() or "")
+        proposal["client_viewed"] = "viewed by client" in views_text.lower()
 
-    # Interview status
-    interview_el = await el.query_selector('[data-test="interview-status"], .interview')
-    if interview_el:
-        proposal["interview_status"] = (await interview_el.text_content() or "").strip()
-
-    # Connects used
-    connects_el = await el.query_selector('[data-test="connects-used"], .connects')
-    if connects_el:
-        text = (await connects_el.text_content() or "").strip()
-        import re
-        numbers = re.findall(r'\d+', text)
-        if numbers:
-            proposal["connects_used"] = int(numbers[0])
+    # Boosted/outbid badge doubles as a rough proposal status indicator
+    badge_el = await el.query_selector('.sponsored-proposal-badge')
+    if badge_el:
+        proposal["boost_status"] = (await badge_el.text_content() or "").strip()
 
     return proposal
 
@@ -124,43 +126,37 @@ async def get_proposal_details(proposal_url: str) -> dict:
 
     Returns details including cover letter, bid, and any messages.
     """
+    cached = cache.get_cached("proposal_details", proposal_url)
+    if cached is not None:
+        return cached
+
     browser = get_browser()
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    await page.goto(proposal_url, wait_until="networkidle")
+    await page.goto(proposal_url, wait_until="domcontentloaded")
 
     details = {"url": proposal_url}
 
-    # Job title
-    title_el = await page.query_selector('[data-test="job-title"], h1, .job-title')
-    if title_el:
-        details["job_title"] = (await title_el.text_content() or "").strip()
-
-    # Cover letter
-    cover_el = await page.query_selector('[data-test="cover-letter"], .cover-letter')
+    # Cover letter (heading text "Cover letter" is duplicated inside the container)
+    cover_el = await page.query_selector('[data-cy="cover-letter-section"]')
     if cover_el:
-        details["cover_letter"] = (await cover_el.text_content() or "").strip()
+        text = (await cover_el.inner_text() or "").strip()
+        details["cover_letter"] = re.sub(r'^Cover letter\s*', '', text).strip()
 
-    # Bid/Rate
-    bid_el = await page.query_selector('[data-test="bid-amount"], .bid-amount')
-    if bid_el:
-        details["bid"] = (await bid_el.text_content() or "").strip()
+    # Proposed terms (hourly rate or fixed bid, plus take-home after fees)
+    terms_el = await page.query_selector('[data-test="terms-review"]')
+    if terms_el:
+        terms_text = await terms_el.inner_text()
+        rate_match = re.search(r'\$[\d,.]+\s*/\s*hr', terms_text)
+        if rate_match:
+            details["rate"] = rate_match.group(0)
+        else:
+            bid_match = re.search(r'\$[\d,.]+', terms_text)
+            if bid_match:
+                details["bid"] = bid_match.group(0)
 
-    # Status
-    status_el = await page.query_selector('[data-test="proposal-status"], .status')
-    if status_el:
-        details["status"] = (await status_el.text_content() or "").strip()
-
-    # Client response/messages
-    messages = []
-    message_els = await page.query_selector_all('[data-test="message"], .message-item')
-    for el in message_els:
-        msg_text = await el.text_content()
-        if msg_text:
-            messages.append(msg_text.strip())
-    details["messages"] = messages
-
+    cache.set_cached("proposal_details", details, proposal_url)
     return details
 
 
@@ -230,6 +226,7 @@ async def submit_proposal(params: SubmitProposalParams) -> dict:
     # Wait for confirmation
     try:
         await page.wait_for_selector('[data-test="proposal-submitted"], .success-message', timeout=15000)
+        cache.invalidate("proposals")
         return {
             "status": "submitted",
             "connects_used": connects_required,
@@ -273,6 +270,8 @@ async def withdraw_proposal(proposal_url: str) -> dict:
 
     try:
         await page.wait_for_selector('[data-test="withdrawal-confirmed"], .success', timeout=10000)
+        cache.invalidate("proposals")
+        cache.invalidate("proposal_details", proposal_url)
         return {"status": "withdrawn", "message": "Proposal withdrawn successfully"}
     except Exception:
         return {"status": "unknown", "message": "Could not confirm withdrawal"}

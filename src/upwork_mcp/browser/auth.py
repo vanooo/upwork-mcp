@@ -1,19 +1,17 @@
 """Authentication flow for Upwork using CDP."""
 
 import asyncio
-from pathlib import Path
 import shutil
 from .client import (
     UpworkBrowser,
     find_chrome,
-    is_chrome_running_with_debug,
+    get_cdp_port,
     start_chrome_with_debug,
-    CDP_PORT,
     PROFILE_DIR,
 )
 
 
-async def login_interactive(timeout_minutes: int = 5):
+async def login_interactive(timeout_minutes: int = 10):
     """Open Chrome for manual login to Upwork.
 
     Uses CDP to connect to a real Chrome instance, avoiding
@@ -28,17 +26,17 @@ async def login_interactive(timeout_minutes: int = 5):
     print()
 
     # Ensure Chrome is running with debug port
-    if not is_chrome_running_with_debug():
+    if get_cdp_port() is None:
         chrome_path = find_chrome()
         if not chrome_path:
             print("ERROR: Chrome not found. Please install Google Chrome.")
             return
 
         print("Starting Chrome...")
-        if not start_chrome_with_debug():
-            print(f"ERROR: Could not start Chrome with debug port.")
-            print(f"Please start Chrome manually with:")
-            print(f'  "{chrome_path}" --remote-debugging-port={CDP_PORT}')
+        if start_chrome_with_debug() is None:
+            print("ERROR: Could not start Chrome with debug port.")
+            print("Please start Chrome manually with:")
+            print(f'  "{chrome_path}" --remote-debugging-port=<port>')
             return
 
         await asyncio.sleep(2)
@@ -103,7 +101,7 @@ async def login_interactive(timeout_minutes: int = 5):
 
 async def check_session() -> bool:
     """Check if existing session is valid."""
-    if not is_chrome_running_with_debug():
+    if get_cdp_port() is None:
         # Start Chrome to check session
         start_chrome_with_debug()
         await asyncio.sleep(2)

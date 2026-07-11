@@ -1,7 +1,10 @@
 """Messaging tools for Upwork MCP."""
 
+import logging
 from pydantic import BaseModel, Field
-from ..browser.client import get_browser
+from ..browser.client import get_browser, validate_upwork_url
+
+logger = logging.getLogger("upwork-mcp.messages")
 
 
 class MessagesParams(BaseModel):
@@ -15,6 +18,20 @@ class SendMessageParams(BaseModel):
     """Parameters for sending a message."""
     room_id: str = Field(description="Chat room ID or URL")
     message: str = Field(description="Message content to send")
+    confirm: bool = Field(
+        default=False,
+        description="Must be true to actually send the message to the client. "
+                    "When false, returns a preview without sending."
+    )
+
+
+def _room_url(room_id: str) -> str:
+    """Resolve a room ID or URL to a validated Upwork messages URL."""
+    if room_id.startswith("http"):
+        url = room_id
+    else:
+        url = f"https://www.upwork.com/nx/messages/{room_id}"
+    return validate_upwork_url(url)
 
 
 async def get_messages(params: MessagesParams) -> list[dict]:
@@ -38,8 +55,8 @@ async def get_messages(params: MessagesParams) -> list[dict]:
     # Wait for message list
     try:
         await page.wait_for_selector('[data-test="room-list"], .room-list, .message-list', timeout=10000)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning("Message list selector not found (may be empty): %s", e)
 
     # Extract conversation items
     room_els = await page.query_selector_all('[data-test="room-item"], .room-item, .conversation-item')
@@ -49,7 +66,8 @@ async def get_messages(params: MessagesParams) -> list[dict]:
             conv = await _extract_conversation(el)
             if conv:
                 conversations.append(conv)
-        except Exception:
+        except Exception as e:
+            logger.debug("Skipping a conversation item due to parse error: %s", e)
             continue
 
     return conversations
@@ -112,11 +130,8 @@ async def get_conversation_messages(room_id: str, limit: int = 50) -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    # Build URL
-    if room_id.startswith("http"):
-        url = room_id
-    else:
-        url = f"https://www.upwork.com/nx/messages/{room_id}"
+    # Build and validate URL
+    url = _room_url(room_id)
 
     await page.goto(url, wait_until="networkidle")
 
@@ -140,7 +155,8 @@ async def get_conversation_messages(room_id: str, limit: int = 50) -> dict:
             msg = await _extract_message(el)
             if msg:
                 conversation["messages"].append(msg)
-        except Exception:
+        except Exception as e:
+            logger.debug("Skipping a message due to parse error: %s", e)
             continue
 
     return conversation
@@ -198,11 +214,21 @@ async def send_message(params: SendMessageParams) -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    # Navigate to conversation
-    if params.room_id.startswith("http"):
-        url = params.room_id
-    else:
-        url = f"https://www.upwork.com/nx/messages/{params.room_id}"
+    # Guardrail: don't send client-facing messages without explicit confirmation.
+    if not params.confirm:
+        return {
+            "status": "confirmation_required",
+            "action": "send_message",
+            "room_id": params.room_id,
+            "message_preview": params.message[:280],
+            "message": (
+                "This will send a message to the client. Re-call "
+                "upwork_send_message with confirm=true to actually send."
+            ),
+        }
+
+    # Navigate to conversation (URL validated)
+    url = _room_url(params.room_id)
 
     await page.goto(url, wait_until="networkidle")
 

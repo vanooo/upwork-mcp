@@ -1,7 +1,10 @@
 """Contract tools for Upwork MCP."""
 
+import logging
 from pydantic import BaseModel, Field
-from ..browser.client import get_browser
+from ..browser.client import get_browser, validate_upwork_url
+
+logger = logging.getLogger("upwork-mcp.contracts")
 
 
 class ContractsParams(BaseModel):
@@ -39,8 +42,8 @@ async def get_contracts(params: ContractsParams | None = None) -> list[dict]:
     # Wait for contracts list
     try:
         await page.wait_for_selector('[data-test="contract-tile"], .contract-row, table tbody tr', timeout=10000)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning("Contract list selector not found (may be empty): %s", e)
 
     # Extract contract items
     contract_els = await page.query_selector_all('[data-test="contract-tile"], .contract-row, table tbody tr')
@@ -50,7 +53,8 @@ async def get_contracts(params: ContractsParams | None = None) -> list[dict]:
             contract = await _extract_contract(el)
             if contract:
                 contracts.append(contract)
-        except Exception:
+        except Exception as e:
+            logger.debug("Skipping a contract row due to parse error: %s", e)
             continue
 
     return contracts
@@ -121,6 +125,7 @@ async def get_contract_details(contract_url: str) -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
+    validate_upwork_url(contract_url)
     await page.goto(contract_url, wait_until="networkidle")
 
     details = {"url": contract_url}
@@ -229,7 +234,9 @@ async def get_work_diary(contract_url: str, week_offset: int = 0) -> dict:
 
     # Navigate to work diary
     # The exact URL structure may vary
+    validate_upwork_url(contract_url)
     diary_url = contract_url.replace("/contracts/", "/work-diary/")
+    validate_upwork_url(diary_url)
     await page.goto(diary_url, wait_until="networkidle")
 
     diary = {"contract_url": contract_url, "days": []}

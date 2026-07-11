@@ -2,14 +2,29 @@
 
 import re
 import asyncio
+import logging
 import urllib.parse
 from pydantic import BaseModel, Field
-from ..browser.client import get_browser
+from ..browser.client import get_browser, validate_upwork_url
+
+logger = logging.getLogger("upwork-mcp.jobs")
 
 
 class JobSearchParams(BaseModel):
     """Parameters for job search."""
     query: str = Field(description="Search keywords")
+    category: str | None = Field(
+        default=None,
+        description="Job category keyword to refine the search"
+    )
+    budget_min: int | None = Field(
+        default=None,
+        description="Minimum budget/rate in USD"
+    )
+    budget_max: int | None = Field(
+        default=None,
+        description="Maximum budget/rate in USD"
+    )
     experience_level: str | None = Field(
         default=None,
         description="Experience level: entry, intermediate, or expert"
@@ -18,7 +33,7 @@ class JobSearchParams(BaseModel):
         default=None,
         description="Job type: hourly or fixed"
     )
-    limit: int = Field(default=10, ge=1, le=50, description="Maximum number of results")
+    limit: int = Field(default=20, ge=1, le=50, description="Maximum number of results")
 
 
 class JobDetailsParams(BaseModel):
@@ -32,11 +47,18 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
     Returns a list of job summaries with title, budget, and URL.
     """
     browser = get_browser()
+    await browser.ensure_logged_in()
     page = await browser.get_page()
 
     # Build search URL
     base_url = "https://www.upwork.com/nx/find-work/best-matches"
-    query_params = {"q": params.query}
+
+    # Upwork has no simple category-slug query param, so fold the category
+    # keyword into the free-text query to actually influence results.
+    query_text = params.query
+    if params.category:
+        query_text = f"{params.query} {params.category}".strip()
+    query_params = {"q": query_text}
 
     if params.job_type:
         query_params["t"] = "0" if params.job_type.lower() == "hourly" else "1"
@@ -47,7 +69,14 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
         if level:
             query_params["contractor_tier"] = level
 
+    # Budget/rate filter via the `amount` range param.
+    if params.budget_min is not None or params.budget_max is not None:
+        lo = params.budget_min if params.budget_min is not None else 0
+        hi = params.budget_max if params.budget_max is not None else 100000
+        query_params["amount"] = f"{lo}-{hi}"
+
     url = f"{base_url}?{urllib.parse.urlencode(query_params)}"
+    validate_upwork_url(url)
     await page.goto(url, wait_until="networkidle")
     await asyncio.sleep(3)
 
@@ -115,8 +144,12 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
             if len(jobs) >= params.limit:
                 break
 
-        except Exception:
+        except Exception as e:
+            logger.debug("Skipping a job section due to parse error: %s", e)
             continue
+
+    if not jobs:
+        logger.warning("search_jobs found no results for query=%r", params.query)
 
     return jobs
 
@@ -128,6 +161,7 @@ async def get_job_details(params: JobDetailsParams) -> dict:
     skills required, and application requirements.
     """
     browser = get_browser()
+    await browser.ensure_logged_in()
     page = await browser.get_page()
 
     # Normalize URL
@@ -135,6 +169,7 @@ async def get_job_details(params: JobDetailsParams) -> dict:
     if not url.startswith("http"):
         url = f"https://www.upwork.com/jobs/{url}"
 
+    validate_upwork_url(url)
     await page.goto(url, wait_until="networkidle")
     await asyncio.sleep(3)
 

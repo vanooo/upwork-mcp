@@ -1,7 +1,10 @@
 """Proposal tools for Upwork MCP."""
 
+import logging
 from pydantic import BaseModel, Field
-from ..browser.client import get_browser
+from ..browser.client import get_browser, validate_upwork_url
+
+logger = logging.getLogger("upwork-mcp.proposals")
 
 
 class ProposalsParams(BaseModel):
@@ -20,6 +23,11 @@ class SubmitProposalParams(BaseModel):
     rate: float | None = Field(default=None, description="Proposed hourly rate (for hourly jobs)")
     bid: float | None = Field(default=None, description="Bid amount (for fixed-price jobs)")
     answers: list[str] | None = Field(default=None, description="Answers to screening questions")
+    confirm: bool = Field(
+        default=False,
+        description="Must be true to actually submit and spend Connects. "
+                    "When false, returns a preview without submitting."
+    )
 
 
 async def get_proposals(params: ProposalsParams) -> list[dict]:
@@ -40,6 +48,7 @@ async def get_proposals(params: ProposalsParams) -> list[dict]:
     }.get(params.status.lower(), "active")
 
     url = f"https://www.upwork.com/nx/proposals/{'?status=' + status_path if status_path else ''}"
+    validate_upwork_url(url)
     await page.goto(url, wait_until="networkidle")
 
     proposals = []
@@ -47,9 +56,9 @@ async def get_proposals(params: ProposalsParams) -> list[dict]:
     # Wait for proposals to load
     try:
         await page.wait_for_selector('[data-test="proposal-tile"], .proposal-row', timeout=10000)
-    except Exception:
-        # No proposals or different structure
-        pass
+    except Exception as e:
+        # No proposals or a changed page structure.
+        logger.warning("Proposal list selector not found (may be empty): %s", e)
 
     # Extract proposal cards
     proposal_els = await page.query_selector_all('[data-test="proposal-tile"], .proposal-row, article')
@@ -59,7 +68,8 @@ async def get_proposals(params: ProposalsParams) -> list[dict]:
             proposal = await _extract_proposal(el)
             if proposal:
                 proposals.append(proposal)
-        except Exception:
+        except Exception as e:
+            logger.debug("Skipping a proposal tile due to parse error: %s", e)
             continue
 
     return proposals
@@ -128,6 +138,7 @@ async def get_proposal_details(proposal_url: str) -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
+    validate_upwork_url(proposal_url)
     await page.goto(proposal_url, wait_until="networkidle")
 
     details = {"url": proposal_url}
@@ -176,8 +187,34 @@ async def submit_proposal(params: SubmitProposalParams) -> dict:
     await browser.ensure_logged_in()
     page = await browser.get_page()
 
-    # Navigate to job page first
+    # Navigate to job page first (read-only; does not spend Connects).
+    validate_upwork_url(params.job_url)
     await page.goto(params.job_url, wait_until="networkidle")
+
+    # Read the job title for the confirmation preview.
+    job_title = None
+    title_el = await page.query_selector("h1, h2")
+    if title_el:
+        job_title = (await title_el.text_content() or "").strip()
+
+    # Guardrail: never submit (and never spend Connects) without explicit
+    # confirmation. Return a preview the caller/user can review first.
+    if not params.confirm:
+        return {
+            "status": "confirmation_required",
+            "action": "submit_proposal",
+            "job_url": params.job_url,
+            "job_title": job_title,
+            "rate": params.rate,
+            "bid": params.bid,
+            "answers": params.answers,
+            "cover_letter_preview": params.cover_letter[:280],
+            "message": (
+                "This action will spend Connects and submit a proposal to the "
+                "client. Review the details, then re-call upwork_submit_proposal "
+                "with confirm=true to actually submit."
+            ),
+        }
 
     # Click apply button
     apply_btn = await page.query_selector('[data-test="apply-button"], button:has-text("Apply Now")')
@@ -245,17 +282,31 @@ async def submit_proposal(params: SubmitProposalParams) -> dict:
         return {"status": "unknown", "message": "Could not confirm submission status"}
 
 
-async def withdraw_proposal(proposal_url: str) -> dict:
+async def withdraw_proposal(proposal_url: str, confirm: bool = False) -> dict:
     """Withdraw a submitted proposal.
 
     Args:
         proposal_url: URL to the proposal to withdraw
+        confirm: Must be true to actually withdraw; false returns a preview.
 
     Returns withdrawal status.
     """
     browser = get_browser()
     await browser.ensure_logged_in()
     page = await browser.get_page()
+
+    validate_upwork_url(proposal_url)
+
+    if not confirm:
+        return {
+            "status": "confirmation_required",
+            "action": "withdraw_proposal",
+            "proposal_url": proposal_url,
+            "message": (
+                "This will permanently withdraw your proposal. Re-call "
+                "upwork_withdraw_proposal with confirm=true to proceed."
+            ),
+        }
 
     await page.goto(proposal_url, wait_until="networkidle")
 

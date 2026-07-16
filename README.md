@@ -1,10 +1,10 @@
 # Upwork MCP Server
 
-MCP (Model Context Protocol) server for Upwork via browser automation. Enables Claude Code to search jobs, manage proposals, messages, and contracts on Upwork.
+MCP (Model Context Protocol) server for Upwork via browser automation. Enables Claude Code to get best-match jobs and manage proposals, messages, and contracts on Upwork.
 
 ## Features
 
-- **Job Search**: Search and filter Upwork jobs by keywords, budget, experience level, etc.
+- **Best Matches**: Get the jobs recommended for your Upwork profile
 - **Job Details**: Get comprehensive information about specific job postings
 - **Profile**: View your freelancer profile, connects balance, and stats
 - **Proposals**: View, submit, and withdraw proposals
@@ -83,7 +83,7 @@ Add to your MCP settings (`~/.config/claude-code/settings.json` or workspace set
 
 | Tool | Description |
 |------|-------------|
-| `upwork_search_jobs` | Search for jobs matching criteria |
+| `upwork_get_best_matches` | Get jobs from your Best Matches feed |
 | `upwork_get_job_details` | Get detailed job information |
 | `upwork_get_my_profile` | Get your freelancer profile |
 | `upwork_get_connects_balance` | Get current connects balance |
@@ -104,10 +104,10 @@ Add to your MCP settings (`~/.config/claude-code/settings.json` or workspace set
 
 ## Examples
 
-### Search for Python developer jobs
+### Get your best-match jobs
 
 ```
-Search for Python developer jobs on Upwork with budget over $1000
+Show my best matching jobs on Upwork
 ```
 
 ### Get job details

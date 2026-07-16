@@ -1,32 +1,15 @@
 """Tests for MCP tools."""
 
 import pytest
+import inspect
 from pydantic import ValidationError
 
 
-def test_job_search_params_validation():
-    """Test JobSearchParams validation."""
-    from upwork_mcp.tools.jobs import JobSearchParams
+def test_get_best_matches_has_no_params():
+    """Test that best matches does not accept search parameters."""
+    from upwork_mcp.tools.jobs import get_best_matches
 
-    # Valid params
-    params = JobSearchParams(query="python developer")
-    assert params.query == "python developer"
-    assert params.limit == 20
-
-    # With optional params
-    params = JobSearchParams(
-        query="python",
-        budget_min=100,
-        experience_level="expert",
-        limit=10,
-    )
-    assert params.budget_min == 100
-    assert params.experience_level == "expert"
-    assert params.limit == 10
-
-    # Invalid limit
-    with pytest.raises(ValidationError):
-        JobSearchParams(query="test", limit=100)
+    assert not inspect.signature(get_best_matches).parameters
 
 
 def test_job_details_params_validation():

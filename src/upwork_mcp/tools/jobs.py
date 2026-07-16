@@ -2,23 +2,22 @@
 
 import re
 import asyncio
-import urllib.parse
 from pydantic import BaseModel, Field
 from ..browser.client import get_browser
 
 
-class JobSearchParams(BaseModel):
-    """Parameters for job search."""
-    query: str = Field(description="Search keywords")
-    experience_level: str | None = Field(
-        default=None,
-        description="Experience level: entry, intermediate, or expert"
-    )
-    job_type: str | None = Field(
-        default=None,
-        description="Job type: hourly or fixed"
-    )
-    limit: int = Field(default=10, ge=1, le=50, description="Maximum number of results")
+# class JobSearchParams(BaseModel):
+#     """Parameters for job search."""
+#     query: str = Field(description="Search keywords")
+#     experience_level: str | None = Field(
+#         default=None,
+#         description="Experience level: entry, intermediate, or expert"
+#     )
+#     job_type: str | None = Field(
+#         default=None,
+#         description="Job type: hourly or fixed"
+#     )
+#     limit: int = Field(default=10, ge=1, le=50, description="Maximum number of results")
 
 
 class JobDetailsParams(BaseModel):
@@ -26,28 +25,112 @@ class JobDetailsParams(BaseModel):
     job_url: str = Field(description="Full Upwork job URL or job ID")
 
 
-async def search_jobs(params: JobSearchParams) -> list[dict]:
-    """Search for jobs on Upwork matching the specified criteria.
+# search url https://www.upwork.com/nx/search/jobs
+
+# async def search_jobs(params: JobSearchParams) -> list[dict]:
+#     """Search for jobs on Upwork matching the specified criteria.
+#
+#     Returns a list of job summaries with title, budget, and URL.
+#     """
+#     browser = get_browser()
+#     page = await browser.get_page()
+#
+#     # Build search URL
+#     base_url = "https://www.upwork.com/nx/search/jobs"
+#     query_params = {"q": params.query}
+#
+#     if params.job_type:
+#         query_params["t"] = "0" if params.job_type.lower() == "hourly" else "1"
+#
+#     if params.experience_level:
+#         level_map = {"entry": "1", "intermediate": "2", "expert": "3"}
+#         level = level_map.get(params.experience_level.lower())
+#         if level:
+#             query_params["contractor_tier"] = level
+#
+#     url = f"{base_url}?{urllib.parse.urlencode(query_params)}"
+#     await page.goto(url, wait_until="networkidle")
+#     await asyncio.sleep(3)
+#
+#     jobs = []
+#
+#     # Get job sections (each section contains one job)
+#     sections = await page.query_selector_all("section")
+#
+#     for section in sections[:params.limit * 2]:  # Check more sections
+#         try:
+#             job = {}
+#
+#             # Get title from h3 or h4 link
+#             title_link = await section.query_selector("h3 a, h4 a")
+#             if not title_link:
+#                 continue
+#
+#             title = await title_link.text_content()
+#             href = await title_link.get_attribute("href")
+#
+#             if not title or not href or "/jobs/" not in href:
+#                 continue
+#
+#             job["title"] = title.strip()
+#             job["url"] = f"https://www.upwork.com{href}" if href.startswith("/") else href
+#
+#             # Get description snippet
+#             desc_el = await section.query_selector("p, [data-test='job-description-text']")
+#             if desc_el:
+#                 desc = await desc_el.text_content()
+#                 if desc:
+#                     job["description"] = desc.strip()[:300]
+#
+#             # Get budget/rate info
+#             for sel in ["strong", "span"]:
+#                 els = await section.query_selector_all(sel)
+#                 for el in els:
+#                     text = await el.text_content()
+#                     if text and ("$" in text or "hourly" in text.lower() or "fixed" in text.lower()):
+#                         job["budget"] = text.strip()
+#                         break
+#                 if "budget" in job:
+#                     break
+#
+#             # Get skills
+#             skill_els = await section.query_selector_all("button, [class*='skill'], [class*='token']")
+#             skills = []
+#             for el in skill_els[:8]:
+#                 text = await el.text_content()
+#                 if text and len(text.strip()) > 1 and len(text.strip()) < 30:
+#                     skills.append(text.strip())
+#             if skills:
+#                 job["skills"] = skills
+#
+#             # Get posted time
+#             time_els = await section.query_selector_all("span, small")
+#             for el in time_els:
+#                 text = await el.text_content()
+#                 if text and ("ago" in text.lower() or "posted" in text.lower()):
+#                     job["posted"] = text.strip()
+#                     break
+#
+#             jobs.append(job)
+#
+#             if len(jobs) >= params.limit:
+#                 break
+#
+#         except Exception:
+#             continue
+#
+#     return jobs
+
+
+async def get_best_matches() -> list[dict]:
+    """Get jobs from the Upwork Best Matches feed.
 
     Returns a list of job summaries with title, budget, and URL.
     """
     browser = get_browser()
     page = await browser.get_page()
 
-    # Build search URL
-    base_url = "https://www.upwork.com/nx/find-work/best-matches"
-    query_params = {"q": params.query}
-
-    if params.job_type:
-        query_params["t"] = "0" if params.job_type.lower() == "hourly" else "1"
-
-    if params.experience_level:
-        level_map = {"entry": "1", "intermediate": "2", "expert": "3"}
-        level = level_map.get(params.experience_level.lower())
-        if level:
-            query_params["contractor_tier"] = level
-
-    url = f"{base_url}?{urllib.parse.urlencode(query_params)}"
+    url = "https://www.upwork.com/nx/find-work/best-matches"
     await page.goto(url, wait_until="networkidle")
     await asyncio.sleep(3)
 
@@ -56,7 +139,7 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
     # Get job sections (each section contains one job)
     sections = await page.query_selector_all("section")
 
-    for section in sections[:params.limit * 2]:  # Check more sections
+    for section in sections[:40]:  # Check more sections
         try:
             job = {}
 
@@ -97,7 +180,7 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
             skills = []
             for el in skill_els[:8]:
                 text = await el.text_content()
-                if text and len(text.strip()) > 1 and len(text.strip()) < 30:
+                if text and 1 < len(text.strip()) < 30:
                     skills.append(text.strip())
             if skills:
                 job["skills"] = skills
@@ -111,9 +194,6 @@ async def search_jobs(params: JobSearchParams) -> list[dict]:
                     break
 
             jobs.append(job)
-
-            if len(jobs) >= params.limit:
-                break
 
         except Exception:
             continue

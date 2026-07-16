@@ -8,7 +8,7 @@ from pydantic import Field
 
 from .browser.client import get_browser, close_browser, UpworkBrowser
 from .browser.auth import login_interactive, check_session, logout
-from .tools.jobs import JobSearchParams, JobDetailsParams, search_jobs, get_job_details
+from .tools.jobs import JobDetailsParams, get_best_matches, get_job_details
 from .tools.profile import get_my_profile, get_connects_balance, get_profile_stats
 from .tools.proposals import (
     ProposalsParams,
@@ -46,31 +46,12 @@ mcp = FastMCP(
 
 
 @mcp.tool()
-async def upwork_search_jobs(
-    query: Annotated[str, Field(description="Search keywords")],
-    category: Annotated[str | None, Field(description="Job category filter")] = None,
-    budget_min: Annotated[int | None, Field(description="Minimum budget in USD")] = None,
-    budget_max: Annotated[int | None, Field(description="Maximum budget in USD")] = None,
-    experience_level: Annotated[
-        str | None, Field(description="Experience level: entry, intermediate, or expert")
-    ] = None,
-    job_type: Annotated[str | None, Field(description="Job type: hourly or fixed")] = None,
-    limit: Annotated[int, Field(description="Maximum number of results", ge=1, le=50)] = 20,
-) -> list[dict]:
-    """Search for jobs on Upwork matching the specified criteria.
+async def upwork_get_best_matches() -> list[dict]:
+    """Get jobs from the Upwork Best Matches feed.
 
-    Returns a list of job summaries with title, budget, client info, and URL.
+    Returns a list of recommended job summaries with title, budget, and URL.
     """
-    params = JobSearchParams(
-        query=query,
-        category=category,
-        budget_min=budget_min,
-        budget_max=budget_max,
-        experience_level=experience_level,
-        job_type=job_type,
-        limit=limit,
-    )
-    return await search_jobs(params)
+    return await get_best_matches()
 
 
 @mcp.tool()
